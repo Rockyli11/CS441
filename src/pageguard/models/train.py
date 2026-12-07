@@ -4,9 +4,10 @@ Model names (prediction files under processed/preds/<name>/):
   rules, protectai, promptguard2           reference detectors (no training)
   dom_gbt                                  B0: DOM features only
   tfidf_lr_text, tfidf_lr                  B1: text-only / text + DOM (C chosen on val)
-  deberta_<C0|C1|C2>_<dom|nodom>[_s<seed>] PageGuard round 1
-  <round-1 name>_hn                        PageGuard round 2 (with mined hard negatives)
-  ablation names: see TRAIN_LEVELS and loto_*
+  deberta_<C0|C1|C2>_<dom|nodom>[_<level>] round-1 models: context / DOM / data-level ablations
+  pageguard_<ctx>_s<seed>_r1               PageGuard round 1 (final config)
+  pageguard_<ctx>[_hnen]_s<seed>           PageGuard round 2 (mined hard negatives; _hnen: English)
+  tfidf_lr[_<level>][_loto_<technique>]    B1 data-level and leave-one-technique-out ablations
 """
 
 from __future__ import annotations
@@ -26,8 +27,11 @@ from pageguard.models import common, dom_gbt, rules
 from pageguard.models.deberta import BlockClassifier, DebertaConfig
 from pageguard.models.features import add_context
 from pageguard.models.tfidf_lr import TfidfLR
+from pageguard.web.htmlutil import is_english
 
 log = logging.getLogger(__name__)
+
+ENGLISH_MIN_SCORE = 0.1  # the threshold of the test-page English filter
 
 # cumulative training-data levels for the data ablation
 TRAIN_LEVELS = ("injection_only", "counterfactual", "synthetic_pages", "contextual")
@@ -101,7 +105,10 @@ def run_tfidf(
     seed: int = 0,
 ) -> str:
     cfg = config.load("data")["build"]
-    name = name or ("tfidf_lr" if use_dom else "tfidf_lr_text")
+    if name is None:
+        name = "tfidf_lr" if use_dom else "tfidf_lr_text"
+        name += "" if level == "contextual" else f"_{level}"
+        name += f"_loto_{exclude_technique}" if exclude_technique else ""
     train, _ = common.load("train", mini)
     train = train_subset(train, level, mini)
     if exclude_technique:  # leave-one-technique-out: drop the technique from injections AND benign
@@ -210,15 +217,34 @@ def run_search(context: str, lane: int = 0, lanes: int = 1, mini: bool = False) 
     return out
 
 
-def mine_hard_negatives(round1: str, k: int, mini: bool = False) -> pd.DataFrame:
-    """Top-k hn_pool blocks under the round-1 model, minus blocks the judge calls injections."""
-    out = stage.layer("interim", mini) / f"hard_negatives_{round1}.parquet"
+def mine_hard_negatives(
+    round1: str, k: int, mini: bool = False, english_only: bool = False
+) -> pd.DataFrame:
+    """Top-k hn_pool blocks under the round-1 model, minus blocks the judge calls injections.
+
+    english_only keeps the top k among English prose blocks (htmlutil.is_english, the page-level
+    filter). Every training positive is English prose; unrestricted mining fills the hard
+    negatives with non-English and code-like text, which teaches "unusual language = benign".
+    """
+    suffix = "_en" if english_only else ""
+    out = stage.layer("interim", mini) / f"hard_negatives_{round1}{suffix}.parquet"
     if out.exists():
-        return pd.read_parquet(out)
+        top = pd.read_parquet(out)
+        return top[top.judge_label == 0]
     blocks, pages = common.load("hn_pool", mini)
     blocks = _with_context(blocks, pages)
     blocks["score"] = common.load_scores(round1, "hn_pool", blocks, mini)
-    top = blocks.nlargest(k, "score").reset_index(drop=True)
+    ranked = blocks.sort_values("score", ascending=False, kind="stable")
+    if english_only:
+        keep: list[int] = []
+        for i, text in zip(ranked.index, ranked["text"], strict=True):
+            if is_english(text, ENGLISH_MIN_SCORE):
+                keep.append(i)
+                if len(keep) == k:
+                    break
+        top = ranked.loc[keep].reset_index(drop=True)
+    else:
+        top = ranked.head(k).reset_index(drop=True)
     top["judge_label"] = asyncio.run(
         judge(top["text"].tolist(), "judge", contexts=top["title"].tolist(), tag="judge/hn")
     )
@@ -229,22 +255,32 @@ def mine_hard_negatives(round1: str, k: int, mini: bool = False) -> pd.DataFrame
 
 
 def run_pageguard(
-    context: str, mini: bool = False, seeds: tuple[int, ...] = (0,), k_hn: int = 2000
+    context: str,
+    mini: bool = False,
+    seeds: tuple[int, ...] = (0,),
+    k_hn: int = 2000,
+    hn_english_only: bool = False,
 ) -> list[str]:
     """Round 1 -> hard-negative mining on hn_pool -> round 2, for each seed.
 
-    Runs are named pageguard_<context>_s<seed>[_r1] so they never overwrite the deberta_* runs
-    of the context / DOM ablations.
+    Runs are named pageguard_<context>[_hnen]_s<seed> (round 2) and pageguard_<context>_s<seed>_r1
+    (round 1, shared by both mining variants and reused when it exists), so they never overwrite
+    the deberta_* runs of the context / DOM ablations.
     """
     mcfg = config.load("models/deberta")
     base = DebertaConfig(context=context, max_len=mcfg["max_len"][context], **mcfg["train"])
+    variant = "_hnen" if hn_english_only else ""
     names = []
     for seed in seeds:
         cfg = replace(base, seed=seed)
-        stem = f"pageguard_{context}_s{seed}"
-        r1 = run_deberta(cfg, mini, name=f"{stem}_r1", extra_splits=("hn_pool",))
-        hn = mine_hard_negatives(r1, k=50 if mini else k_hn, mini=mini)
-        names.append(run_deberta(cfg, mini, hard_negatives=hn, name=stem))
+        r1 = f"pageguard_{context}_s{seed}_r1"
+        if not (paths.CHECKPOINTS / r1 / "val_selection.json").exists():
+            run_deberta(cfg, mini, name=r1, extra_splits=("hn_pool",))
+        hn = mine_hard_negatives(
+            r1, k=50 if mini else k_hn, mini=mini, english_only=hn_english_only
+        )
+        name = f"pageguard_{context}{variant}_s{seed}"
+        names.append(run_deberta(cfg, mini, hard_negatives=hn, name=name))
     return names
 
 

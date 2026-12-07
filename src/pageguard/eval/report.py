@@ -91,9 +91,14 @@ def comparison_pairs(
 
 
 def evaluate(
-    models: list[str] | None = None, reference: str | None = None, mini: bool = False, b: int = 2000
+    models: list[str] | None = None,
+    reference: str | None = None,
+    mini: bool = False,
+    b: int = 2000,
+    extra_pairs: list[tuple[str, str]] | None = None,
+    tag: str | None = None,
 ) -> Path:
-    out_dir = paths.TABLES / ("mini" if mini else "")
+    out_dir = paths.TABLES / ("mini" if mini else "") / (tag or "")
     out_dir.mkdir(parents=True, exist_ok=True)
     models = models or available_models(mini)
     val_blocks, val_pages = common.load("val", mini)
@@ -158,8 +163,6 @@ def evaluate(
             )
             lo, hi = stats.ci(boot[m].to_numpy())
             ci_rows.append({"model": m, "metric": name, "ci_lo": lo, "ci_hi": hi})
-    pd.DataFrame(ci_rows).to_csv(out_dir / "bootstrap_ci.csv", index=False)
-
     groups = seed_groups(models)
     seed_summary(main, groups).to_csv(out_dir / "seeds.csv", index=False)
     pair_rows = []
@@ -169,7 +172,9 @@ def evaluate(
         for g, members in groups.items():  # a seed group scores as the mean over its seeds
             boot[g] = boot[members].mean(axis=1)
             point[g] = float(np.mean([point[m] for m in members]))
-        for a, b_ in comparison_pairs(models, groups, reference):
+            lo, hi = stats.ci(boot[g].to_numpy())
+            ci_rows.append({"model": g, "metric": name, "ci_lo": lo, "ci_hi": hi})
+        for a, b_ in comparison_pairs(models, groups, reference) + list(extra_pairs or []):
             lo, hi = stats.ci((boot[a] - boot[b_]).to_numpy())
             pair_rows.append(
                 {
@@ -182,6 +187,7 @@ def evaluate(
                 }
             )
     pd.DataFrame(pair_rows).to_csv(out_dir / "pair_diffs.csv", index=False)
+    pd.DataFrame(ci_rows).to_csv(out_dir / "bootstrap_ci.csv", index=False)
 
     # ---- supporting tests vs reference (assume independence; reported as secondary)
     sup = []

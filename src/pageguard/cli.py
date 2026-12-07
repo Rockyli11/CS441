@@ -108,6 +108,22 @@ def data_build(
         build.build(split, mini=mini, force=force, workers=workers)
 
 
+@data_app.command("kappa")
+def data_kappa(
+    action: Annotated[str, typer.Argument(help="sample | report")],
+    force: Force = False,
+) -> None:
+    """Stage 5: 200-block human-vs-judge agreement sample, then Cohen's kappa."""
+    from pageguard.data import kappa
+
+    if action == "sample":
+        kappa.sample(force=force)
+    elif action == "report":
+        kappa.report()
+    else:
+        raise typer.BadParameter("sample | report")
+
+
 @train_app.command("baselines")
 def train_baselines(
     which: Annotated[
@@ -129,6 +145,21 @@ def train_baselines(
     }
     for name in which or tuple(run):
         run[name](mini=mini)
+
+
+@train_app.command("tfidf-ablation")
+def train_tfidf_ablation(
+    level: Annotated[str, typer.Option(help="Cumulative training-data level.")] = "contextual",
+    exclude_technique: Annotated[
+        str | None, typer.Option(help="Leave this hiding technique out of training.")
+    ] = None,
+    dom: Annotated[bool, typer.Option(help="Text + DOM features (B1) or text only.")] = True,
+    mini: Mini = False,
+) -> None:
+    """B1 ablations: data level (tfidf_lr_<level>) or leave-one-technique-out (_loto_<t>)."""
+    from pageguard.models import train
+
+    print(train.run_tfidf(mini, use_dom=dom, level=level, exclude_technique=exclude_technique))
 
 
 @train_app.command("deberta")
@@ -169,6 +200,9 @@ def train_search(
 def train_pageguard(
     context: Annotated[str, typer.Option(help="C0 | C1 | C2")] = "C2",
     seeds: Annotated[list[int] | None, typer.Option(help="Seeds (default from config).")] = None,
+    hn_english_only: Annotated[
+        bool, typer.Option(help="Mine hard negatives among English prose blocks only.")
+    ] = False,
     mini: Mini = False,
 ) -> None:
     """Full method: round 1 -> hard-negative mining on hn_pool -> round 2."""
@@ -177,7 +211,11 @@ def train_pageguard(
 
     mcfg = config.load("models/deberta")
     train.run_pageguard(
-        context, mini=mini, seeds=tuple(seeds or mcfg["seeds"]), k_hn=mcfg["hard_negatives"]
+        context,
+        mini=mini,
+        seeds=tuple(seeds or mcfg["seeds"]),
+        k_hn=mcfg["hard_negatives"],
+        hn_english_only=hn_english_only,
     )
 
 
@@ -200,12 +238,60 @@ def evaluate(
     ] = None,
     reference: Annotated[str | None, typer.Option(help="Model compared against.")] = None,
     bootstrap: Annotated[int, typer.Option(help="Bootstrap resamples.")] = 2000,
+    pair: Annotated[
+        list[str] | None,
+        typer.Option(help="Extra 'a:b' comparison (a - b); a seed group is '<stem> (seed mean)'."),
+    ] = None,
+    tag: Annotated[
+        str | None, typer.Option(help="Write to results/tables/<tag>/ (e.g. ablations).")
+    ] = None,
     mini: Mini = False,
 ) -> None:
     """Metrics, cluster-bootstrap CIs, paired analysis and breakdowns -> results/tables/."""
     from pageguard.eval.report import evaluate as run
 
-    run(models, reference=reference, mini=mini, b=bootstrap)
+    pairs = [tuple(x.split(":", 1)) for x in pair or []]
+    run(models, reference=reference, mini=mini, b=bootstrap, extra_pairs=pairs, tag=tag)
+
+
+@app.command("latency")
+def latency(
+    pages: Annotated[int, typer.Option(help="Test page variants timed.")] = 50,
+    threads: Annotated[int, typer.Option(help="CPU cores (and threads) used.")] = 4,
+    models: Annotated[list[str] | None, typer.Argument(help="Default: all detectors.")] = None,
+) -> None:
+    """CPU ms/block and ms/page of each detector -> results/tables/latency.csv."""
+    from pageguard.eval.latency import measure
+
+    measure(n_pages=pages, threads=threads, models=models)
+
+
+@app.command("cascade")
+def cascade(
+    models: Annotated[list[str], typer.Argument(help="PageGuard models (block predictions).")],
+) -> None:
+    """TF-IDF prefilter -> PageGuard on each page's top-k blocks -> results/tables/cascade.csv."""
+    from pageguard.eval.cascade import evaluate as run
+
+    run(models)
+
+
+@app.command("in-the-wild")
+def in_the_wild(
+    force_fetch: Annotated[bool, typer.Option(help="Fetch again even if cached.")] = False,
+) -> None:
+    """Real AI-directed pages (annotations/in_the_wild.yaml) -> results/tables/in_the_wild.csv."""
+    from pageguard.eval.in_the_wild import evaluate as run
+
+    run(force_fetch=force_fetch)
+
+
+@app.command("plots")
+def plots() -> None:
+    """Report figures from results/tables/ -> results/figures/."""
+    from pageguard.eval.plots import make_all
+
+    make_all()
 
 
 if __name__ == "__main__":
