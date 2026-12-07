@@ -1,0 +1,14 @@
+# PageGuard (DeBERTa-v3-small). Selection metric: val page TPR at 5% page FPR.
+train:
+  lr: 2.0e-5
+  epochs: 3            # best epoch kept
+  batch_size: 32
+  warmup: 0.1
+  weight_decay: 0.01
+  neg_ratio: 10
+max_len: {C0: 256, C1: 288, C2: 384}
+search:                # small grid on the chosen context level
+  lr: [1.0e-5, 2.0e-5, 5.0e-5]
+  neg_ratio: [5, 10, 20]
+seeds: [0, 1, 2]
+hard_negatives: 2000

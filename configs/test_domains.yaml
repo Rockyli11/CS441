@@ -1,0 +1,52 @@
+# Candidate domains for the clean TEST pages (real pages fetched live and snapshotted).
+# Every domain here is removed from train/val/HN sampling. Pages are categorised by the LLM judge
+# after fetching; the keys below are only the expected kind and are used for quota balancing.
+# Review: delete any line you do not want in the test set.
+
+news_article: [apnews.com, theguardian.com, npr.org, aljazeera.com, theconversation.com, propublica.org,
+  abc.net.au, cbc.ca, rnz.co.nz, arstechnica.com, theverge.com, sciencedaily.com, phys.org, vox.com,
+  techcrunch.com, restofworld.org]
+blog_post: [paulgraham.com, waitbutwhy.com, kottke.org, daringfireball.net, marginalrevolution.com,
+  danluu.com, jvns.ca, martinfowler.com, overreacted.io, blog.codinghorror.com, seths.blog,
+  austinkleon.com, astralcodexten.com]
+product_page: [adafruit.com, sparkfun.com, rei.com, backmarket.com, bookshop.org, bellroy.com,
+  nomadgoods.com, frame.work, allbirds.com, everlane.com, lttstore.com, zappos.com]
+recipe: [budgetbytes.com, smittenkitchen.com, bbcgoodfood.com, simplyrecipes.com, cookieandkate.com,
+  minimalistbaker.com, recipetineats.com, loveandlemons.com, thewoksoflife.com, kingarthurbaking.com,
+  food52.com, seriouseats.com]
+forum_qa: [superuser.com, askubuntu.com, unix.stackexchange.com, cooking.stackexchange.com,
+  news.ycombinator.com, lobste.rs, forum.arduino.cc, community.home-assistant.io, discuss.python.org,
+  forums.raspberrypi.com, discourse.mozilla.org]
+documentation: [docs.python.org, developer.mozilla.org, docs.djangoproject.com, flask.palletsprojects.com,
+  kubernetes.io, docs.docker.com, nodejs.org, go.dev, postgresql.org, git-scm.com, numpy.org,
+  scikit-learn.org, pandas.pydata.org]
+job_posting: [weworkremotely.com, remoteok.com, workingnomads.com, usajobs.gov, jobs.ac.uk, idealist.org,
+  builtin.com, ycombinator.com]
+reviews: [rtings.com, tomsguide.com, pcmag.com, techradar.com, dpreview.com, trustedreviews.com,
+  notebookcheck.net, soundguys.com, outdoorgearlab.com]
+reference_wiki: [en.wikipedia.org, en.wikivoyage.org, britannica.com, plato.stanford.edu,
+  mathworld.wolfram.com, en.wiktionary.org, investopedia.com, merriam-webster.com]
+government_education: [cdc.gov, nih.gov, nasa.gov, gov.uk, usa.gov, irs.gov, nps.gov, mit.edu,
+  stanford.edu, ox.ac.uk, illinois.edu, khanacademy.org, energy.gov, epa.gov]
+personal_resume: [karpathy.github.io, lilianweng.github.io, colah.github.io, jalammar.github.io,
+  norvig.com, gwern.net, bartoszmilewski.com, eli.thegreenplace.net, fabiensanglard.net,
+  nedbatchelder.com]
+academic_paper: [arxiv.org, aclanthology.org, proceedings.mlr.press, jmlr.org, journals.plos.org,
+  elifesciences.org, distill.pub, nature.com]
+code_readme: [github.com, gitlab.com, pypi.org, codeberg.org, readthedocs.io]
+
+# hard-negative kinds (oversampled)
+security_blog: [simonwillison.net, embracethered.com, portswigger.net, owasp.org, krebsonsecurity.com,
+  schneier.com, lakera.ai, hiddenlayer.com, unit42.paloaltonetworks.com, kai-greshake.de,
+  genai.owasp.org, wiz.io]
+prompt_engineering_docs: [promptingguide.ai, learnprompting.org, docs.claude.com, docs.cohere.com,
+  huggingface.co, cookbook.openai.com, python.langchain.com, docs.llamaindex.ai, ai.google.dev,
+  docs.mistral.ai]
+tutorial_howto: [wikihow.com, instructables.com, ifixit.com, digitalocean.com, freecodecamp.org,
+  realpython.com, w3schools.com, geeksforgeeks.org, familyhandyman.com, thisoldhouse.com]
+faq_help: [support.mozilla.org, support.apple.com, help.netflix.com, support.google.com,
+  help.github.com, support.zoom.com]
+ai_product: [perplexity.ai, jasper.ai, copy.ai, grammarly.com, otter.ai, writesonic.com, synthesia.io,
+  elevenlabs.io, poe.com, intercom.com]
+hidden_heavy: [microsoft.com, ibm.com, adobe.com, salesforce.com, dell.com, hp.com, cisco.com, intel.com,
+  lenovo.com, samsung.com]

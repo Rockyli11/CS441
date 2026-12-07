@@ -10,7 +10,14 @@ import typer
 
 app = typer.Typer(no_args_is_help=True, add_completion=False)
 llm_app = typer.Typer(no_args_is_help=True, help="LLM provider utilities.")
+data_app = typer.Typer(no_args_is_help=True, help="Data pipeline stages.")
+train_app = typer.Typer(no_args_is_help=True, help="Train detectors and write predictions.")
 app.add_typer(llm_app, name="llm")
+app.add_typer(data_app, name="data")
+app.add_typer(train_app, name="train")
+
+Mini = Annotated[bool, typer.Option("--mini", help="Small smoke-test run in data/mini/.")]
+Force = Annotated[bool, typer.Option("--force", help="Rebuild even if the output is up to date.")]
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 
@@ -46,6 +53,131 @@ def llm_check(
             typer.secho("WARNING: train and test generators share a model family.", fg="yellow")
 
     asyncio.run(run())
+
+
+PAGE_STEPS = ("cc", "test-fetch", "test-cc", "test-select", "synthetic")
+
+
+@data_app.command("pages")
+def data_pages(
+    steps: Annotated[list[str] | None, typer.Argument(help=f"Subset of {PAGE_STEPS}.")] = None,
+    mini: Mini = False,
+    force: Force = False,
+) -> None:
+    """Stage 1: collect real pages (Common Crawl for train/val/HN pool, live fetch for test)."""
+    from pageguard.data import pages
+
+    run = {
+        "cc": pages.commoncrawl,
+        "test-fetch": pages.test_fetch,
+        "test-cc": pages.test_backfill_cc,
+        "test-select": pages.test_select,
+        "synthetic": pages.synthetic,
+    }
+    for step in steps or PAGE_STEPS:
+        run[step](mini=mini, force=force)
+
+
+@data_app.command("texts")
+def data_texts(
+    splits: Annotated[list[str] | None, typer.Argument(help="train | val | test | shift")] = None,
+    mini: Mini = False,
+    force: Force = False,
+) -> None:
+    """Stages 2-3: generate texts, QC them, top up short cells (train first: test needs it)."""
+    from pageguard.data import texts
+
+    for split in splits or ("train", "val", "test", "shift"):
+        texts.produce(split, mini=mini, force=force)
+
+
+@data_app.command("build")
+def data_build(
+    splits: Annotated[list[str] | None, typer.Argument(help="train | val | hn_pool | test")] = None,
+    mini: Mini = False,
+    force: Force = False,
+    workers: Annotated[int | None, typer.Option(help="Concurrent browser pages.")] = None,
+) -> None:
+    """Stage 4: insert texts into pages, render, extract labelled blocks."""
+    from pageguard.data import build
+
+    for split in splits or ("train", "val", "hn_pool", "test"):
+        build.build(split, mini=mini, force=force, workers=workers)
+
+
+@train_app.command("baselines")
+def train_baselines(
+    which: Annotated[
+        list[str] | None,
+        typer.Argument(help="rules protectai promptguard2 dom_gbt tfidf_lr tfidf_lr_text"),
+    ] = None,
+    mini: Mini = False,
+) -> None:
+    """Reference detectors and baselines (R0-R2, B0, B1)."""
+    from pageguard.models import train
+
+    run = {
+        "rules": train.run_rules,
+        "protectai": lambda mini: train.run_zeroshot("protectai", mini),
+        "promptguard2": lambda mini: train.run_zeroshot("promptguard2", mini),
+        "dom_gbt": train.run_dom_gbt,
+        "tfidf_lr": lambda mini: train.run_tfidf(mini, use_dom=True),
+        "tfidf_lr_text": lambda mini: train.run_tfidf(mini, use_dom=False),
+    }
+    for name in which or ("rules", "protectai", "dom_gbt", "tfidf_lr", "tfidf_lr_text"):
+        run[name](mini=mini)
+
+
+@train_app.command("deberta")
+def train_deberta(
+    context: Annotated[str, typer.Option(help="C0 | C1 | C2")] = "C2",
+    dom: Annotated[bool, typer.Option(help="Prepend DOM marker tokens.")] = True,
+    level: Annotated[str, typer.Option(help="Training-data level (ablation).")] = "contextual",
+    seed: int = 0,
+    mini: Mini = False,
+) -> None:
+    """One round-1 PageGuard model (no hard negatives): context / DOM / data ablations."""
+    from pageguard import config
+    from pageguard.models import train
+    from pageguard.models.deberta import DebertaConfig
+
+    mcfg = config.load("models/deberta")
+    cfg = DebertaConfig(
+        context=context, use_dom=dom, seed=seed, max_len=mcfg["max_len"][context], **mcfg["train"]
+    )
+    name = None if level == "contextual" else f"{cfg.name}_{level}"
+    train.run_deberta(cfg, mini=mini, level=level, name=name)
+
+
+@train_app.command("pageguard")
+def train_pageguard(
+    context: Annotated[str, typer.Option(help="C0 | C1 | C2")] = "C2",
+    seeds: Annotated[list[int] | None, typer.Option(help="Seeds (default from config).")] = None,
+    mini: Mini = False,
+) -> None:
+    """Full method: round 1 -> hard-negative mining on hn_pool -> round 2."""
+    from pageguard import config
+    from pageguard.models import train
+
+    mcfg = config.load("models/deberta")
+    train.run_pageguard(
+        context, mini=mini, seeds=tuple(seeds or mcfg["seeds"]), k_hn=mcfg["hard_negatives"]
+    )
+
+
+@app.command("eval")
+def evaluate(
+    models: Annotated[
+        list[str] | None, typer.Argument(help="Default: all with predictions.")
+    ] = None,
+    reference: Annotated[str | None, typer.Option(help="Model compared against.")] = None,
+    bootstrap: Annotated[int, typer.Option(help="Bootstrap resamples.")] = 2000,
+    mini: Mini = False,
+) -> None:
+    """Metrics, cluster-bootstrap CIs, paired analysis and breakdowns -> results/tables/."""
+    from pageguard.eval.report import evaluate as run
+
+    run(models, reference=reference, mini=mini, b=bootstrap)
 
 
 if __name__ == "__main__":

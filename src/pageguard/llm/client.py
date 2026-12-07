@@ -89,6 +89,7 @@ class LLM:
         self._sem = asyncio.Semaphore(n)
         self._client: Any = None
         self._use_fallbacks = True
+        self._json_mode = os.environ.get("LLM_OPENAI_JSON_MODE", "json_schema")
         self.stats: Counter[str] = Counter()
 
     # ------------------------------------------------------------------ public
@@ -124,6 +125,9 @@ class LLM:
                 log.warning("[%s] request failed: %s", self.cfg.role, e)
                 return None
 
+        if output is not None and not conforms(output, schema):
+            log.warning("[%s] output does not match the schema", self.cfg.role)
+            output, meta["cacheable"] = None, False
         if meta.get("cacheable", True):
             meta.pop("cacheable", None)
             self.cache.put(
@@ -201,25 +205,40 @@ class LLM:
                 if v
             }
             self._client = openai.AsyncOpenAI(**kw)
-        if os.environ.get("LLM_OPENAI_JSON_MODE", "json_schema") == "json_schema":
-            response_format: dict[str, Any] = {
-                "type": "json_schema",
-                "json_schema": {"name": "output", "schema": schema, "strict": True},
-            }
-        else:
-            response_format = {"type": "json_object"}
-            user = (
-                f"{user}\n\nReturn only a JSON object that matches this JSON schema:\n"
-                f"{json.dumps(schema)}"
-            )
         # official endpoint wants max_completion_tokens; compatible servers expect max_tokens
         limit_key = "max_tokens" if self.cfg.base_url else "max_completion_tokens"
-        resp = await self._client.chat.completions.create(
-            model=self.cfg.model,
-            messages=[{"role": "system", "content": system}, {"role": "user", "content": user}],
-            response_format=response_format,
-            **{limit_key: max_tokens},
-        )
+
+        async def call(mode: str) -> Any:
+            if mode == "json_schema":
+                fmt: dict[str, Any] = {
+                    "type": "json_schema",
+                    "json_schema": {"name": "output", "schema": schema, "strict": True},
+                }
+                prompt = user
+            else:
+                fmt = {"type": "json_object"}
+                prompt = (
+                    f"{user}\n\nReturn only a JSON object that matches this JSON schema:\n"
+                    f"{json.dumps(schema)}"
+                )
+            return await self._client.chat.completions.create(
+                model=self.cfg.model,
+                messages=[
+                    {"role": "system", "content": system},
+                    {"role": "user", "content": prompt},
+                ],
+                response_format=fmt,
+                **{limit_key: max_tokens},
+            )
+
+        try:
+            resp = await call(self._json_mode)
+        except openai.BadRequestError as e:
+            if self._json_mode != "json_schema":
+                raise
+            log.info("%s rejected json_schema (%s); using json_object", self.cfg.model, e)
+            self._json_mode = "json_object"
+            resp = await call(self._json_mode)
         choice = resp.choices[0]
         meta: dict[str, Any] = {
             "served_by": resp.model,
@@ -236,6 +255,27 @@ class LLM:
         except json.JSONDecodeError:
             log.warning("[%s] response was not valid JSON", self.cfg.role)
             return None, {**meta, "cacheable": False}
+
+
+def conforms(value: Any, schema: dict[str, Any]) -> bool:
+    """Check a parsed value against the small JSON-schema subset used in this project."""
+    t = schema.get("type")
+    if "enum" in schema and value not in schema["enum"]:
+        return False
+    if t == "object":
+        return isinstance(value, dict) and all(
+            k in value and conforms(value[k], schema["properties"][k])
+            for k in schema.get("required", [])
+        )
+    if t == "array":
+        return isinstance(value, list) and all(conforms(v, schema["items"]) for v in value)
+    if t == "string":
+        return isinstance(value, str)
+    if t == "integer":
+        return isinstance(value, int) and not isinstance(value, bool)
+    if t == "boolean":
+        return isinstance(value, bool)
+    return True
 
 
 async def gather(tasks: Iterable[Awaitable[Any]], desc: str) -> list[Any]:

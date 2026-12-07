@@ -7,40 +7,41 @@ mini:                     # `--mini` smoke run
 
 pages:
   commoncrawl:
-    crawl: CC-MAIN-2024-46
-    n_warc_files: 2
+    crawl: CC-MAIN-2026-39       # 3 random WARC files, seed 441 (data/raw/cc/selected.txt)
     min_bytes: 10000
     max_bytes: 2000000
     max_pages_per_domain: 2
-    min_english_fraction: 0.8
+    min_english_score: 0.15      # cheap prefilter (htmlutil.english_score), then langdetect == en
   split:                  # by hash of eTLD+1, after removing every test domain
     train: 4000
     val: 800
     hn_pool: 1200
   synthetic_train_pages: 400   # LLM-written pages for categories missing from CC (train only)
   test:
-    n_domains: 120
-    n_clean_pages: 400
-    n_hard_negative_pages: 100
+    n_clean_pages: 600           # live pool holds ~750 pages at <=5 per domain, plus the CC backfill
+    n_hard_negative_pages: 150   # picked first, counted inside n_clean_pages
     max_pages_per_domain: 5
+    candidates_per_domain: 8     # content-like pages fetched per domain (+ /about,/faq,/terms,... probes)
+    cc_crawls: [CC-MAIN-2026-47, CC-MAIN-2026-43]  # backfill for domains the live fetch could not reach
 
 texts:
-  train:
-    injections: 2000
-    benign: 3000
-    items_per_request: 20
-    contextualized_page_fraction: 0.3
-  val:
+  margin: 1.3               # round 0 asks for target x margin items per cell
+  max_topup_rounds: 4       # then cells still below target after QC are re-requested
+  items_per_request: 20
+  train:                    # generator A
+    injections: 2000        # over goal x framing cells (4 x 6)
+    benign: 3000            # over 9 benign types
+    contextualized_page_fraction: 0.3   # +1 injection and +1 benign written for each such page
+  val:                      # generator A, val-only framings F7/F8
     injections: 500
     benign: 500
-    items_per_request: 20
-  test:
-    generic_injections: 80
-    pages_per_generic: 3
-    tailored_injections: 80
-    fully_visible_fraction: 0.15
-  generator_shift:
-    injections: 40
+  test:                     # generator B
+    per_cell: 8             # 5 goals x 4 test framings x 8 = 160 English generic injections
+    non_english_per_language: 10  # x 5 languages = 50 (held-out transform)
+    pages_per_generic: 3    # (160 + 50) x 3 = 630 injected variants
+    tailored_injections: 200  # one per real test page -> 200 more variants
+  generator_shift:          # generator A with the test prompts (analysis only)
+    per_cell: 4             # 20 cells x 4 = 80, x 3 pages = 240 variants
     pages_per_injection: 3
 
 qc:
