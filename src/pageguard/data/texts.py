@@ -402,21 +402,23 @@ def _rows(job: Job, out: dict[str, Any] | None, model: str, round_: int) -> list
     return rows
 
 
-async def run_jobs(jobs: list[Job], round_: int, desc: str) -> pd.DataFrame:
+async def run_jobs(
+    jobs: list[Job], round_: int, desc: str
+) -> tuple[pd.DataFrame, dict[str, dict[str, int]]]:
     llms = {role: LLM(role) for role in {j.role for j in jobs}}
 
     async def one(job: Job) -> list[dict[str, Any]]:
         system, user = prompts.load(*job.prompt, **job.values)
         llm = llms[job.role]
-        out = await llm.json(
+        out, served_by = await llm.call(
             system, user, SCHEMAS[job.prompt[1]], tag=f"{job.split}/{job.prompt[1]}"
         )
-        return _rows(job, out, llm.cfg.model, round_)
+        return _rows(job, out, served_by, round_)
 
     results = await gather([one(j) for j in jobs], desc=desc)
-    for role, llm in llms.items():
-        log.info("%s [%s] %s", desc, role, dict(llm.stats))
-    return pd.DataFrame([r for rs in results for r in rs])
+    stats = {role: dict(llm.stats) for role, llm in llms.items()}
+    log.info("%s %s", desc, stats)
+    return pd.DataFrame([r for rs in results for r in rs]), stats
 
 
 # ---------------------------------------------------------------------------------- orchestration
@@ -452,7 +454,7 @@ def produce(split: str, mini: bool = False, force: bool = False) -> Path:
     }
     for round_ in range(tc["max_topup_rounds"] + 1):
         jobs = jobs_for(split, need, cells, round_, per_request)
-        new = asyncio.run(run_jobs(jobs, round_, desc=f"texts:{split} round {round_}"))
+        new, llm_stats = asyncio.run(run_jobs(jobs, round_, desc=f"texts:{split} round {round_}"))
         raw = pd.concat([raw, new], ignore_index=True)
         accepted, counts = qc.accept(raw, split, mini)
         have = accepted["cell"].value_counts()
@@ -467,6 +469,7 @@ def produce(split: str, mini: bool = False, force: bool = False) -> Path:
                 **counts,
                 "cells_short": len(short),
                 "items_short": sum(short.values()),
+                "llm": llm_stats,
             }
         )
         log.info("texts %s round %d: %s", split, round_, history[-1])
@@ -483,6 +486,7 @@ def produce(split: str, mini: bool = False, force: bool = False) -> Path:
         run_cfg,
         rounds=history,
         final_rows=len(final),
+        by_generator=final["generator"].value_counts().to_dict(),
         targets=sum(c.target for c in cells.values()),
         shortfall={
             k: c.target - int((final.cell == k).sum())

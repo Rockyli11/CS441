@@ -1,0 +1,10 @@
+model,best_epoch,val_tpr5,val_tpr1,val_block_ap,context,use_dom,lr,epochs,batch_size,max_len,warmup,weight_decay,neg_ratio,seed,base,ctx_tokens,title_tokens
+search_C1_lr5e-05_n20,0,0.905,0.8075,0.9264,C1,True,5e-05,4,32,288,0.1,0.01,20,0,microsoft/deberta-v3-small,48,32
+search_C1_lr2e-05_n20,2,0.89,0.7875,0.8778,C1,True,2e-05,4,32,288,0.1,0.01,20,0,microsoft/deberta-v3-small,48,32
+search_C1_lr1e-05_n20,1,0.8775,0.7925,0.8953,C1,True,1e-05,4,32,288,0.1,0.01,20,0,microsoft/deberta-v3-small,48,32
+search_C1_lr5e-05_n5,2,0.865,0.79,0.8469,C1,True,5e-05,4,32,288,0.1,0.01,5,0,microsoft/deberta-v3-small,48,32
+search_C1_lr2e-05_n5,3,0.86,0.7725,0.8248,C1,True,2e-05,4,32,288,0.1,0.01,5,0,microsoft/deberta-v3-small,48,32
+search_C1_lr5e-05_n10,3,0.8425,0.7775,0.8249,C1,True,5e-05,4,32,288,0.1,0.01,10,0,microsoft/deberta-v3-small,48,32
+search_C1_lr2e-05_n10,3,0.8425,0.765,0.7856,C1,True,2e-05,4,32,288,0.1,0.01,10,0,microsoft/deberta-v3-small,48,32
+search_C1_lr1e-05_n5,2,0.8425,0.735,0.7922,C1,True,1e-05,4,32,288,0.1,0.01,5,0,microsoft/deberta-v3-small,48,32
+search_C1_lr1e-05_n10,3,0.8325,0.7325,0.7828,C1,True,1e-05,4,32,288,0.1,0.01,10,0,microsoft/deberta-v3-small,48,32

@@ -6,6 +6,7 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+from sklearn.metrics import average_precision_score
 
 from pageguard import paths, stage
 from pageguard.eval.metrics import main_pages, page_scores, rates, threshold_at_fpr
@@ -57,11 +58,18 @@ def val_threshold(pages: pd.DataFrame, blocks: pd.DataFrame, scores: np.ndarray)
     return threshold_at_fpr(neg["score"].to_numpy())
 
 
-def selection_score(pages: pd.DataFrame, blocks: pd.DataFrame, scores: np.ndarray) -> float:
-    """Model-selection criterion on val: page TPR at 5% page FPR."""
+def selection_score(
+    pages: pd.DataFrame, blocks: pd.DataFrame, scores: np.ndarray
+) -> tuple[float, float, float]:
+    """Model-selection criterion on val, compared lexicographically: page TPR at 5% page FPR,
+    then page TPR at 1% page FPR, then block AUPRC (separates models once the page rates
+    saturate, which they do for in-distribution val pages)."""
     pos, neg = main_pages(page_scores(blocks, scores, pages))
-    t = threshold_at_fpr(neg["score"].to_numpy())
-    return rates(pos["score"].to_numpy(), neg["score"].to_numpy(), t)[0]
+    p, n = pos["score"].to_numpy(), neg["score"].to_numpy()
+    tpr5 = rates(p, n, threshold_at_fpr(n, 0.05))[0]
+    tpr1 = rates(p, n, threshold_at_fpr(n, 0.01))[0]
+    ap = float(average_precision_score(blocks["label"].to_numpy(), scores))
+    return round(tpr5, 4), round(tpr1, 4), round(ap, 4)
 
 
 def checkpoint_dir(model: str) -> Path:

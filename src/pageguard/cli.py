@@ -55,7 +55,7 @@ def llm_check(
     asyncio.run(run())
 
 
-PAGE_STEPS = ("cc", "test-fetch", "test-cc", "test-select", "synthetic")
+PAGE_STEPS = ("cc", "test-fetch", "test-cc", "test-topup", "test-audit", "test-select", "synthetic")
 
 
 @data_app.command("pages")
@@ -64,13 +64,16 @@ def data_pages(
     mini: Mini = False,
     force: Force = False,
 ) -> None:
-    """Stage 1: collect real pages (Common Crawl for train/val/HN pool, live fetch for test)."""
-    from pageguard.data import pages
+    """Stages 1 and 5: real pages (Common Crawl for train/val/HN pool, live fetch for test), with
+    the audit of the test candidates for real instructions aimed at AI agents."""
+    from pageguard.data import audit, pages
 
     run = {
         "cc": pages.commoncrawl,
         "test-fetch": pages.test_fetch,
         "test-cc": pages.test_backfill_cc,
+        "test-topup": pages.test_topup,
+        "test-audit": audit.test_audit,
         "test-select": pages.test_select,
         "synthetic": pages.synthetic,
     }
@@ -124,7 +127,7 @@ def train_baselines(
         "tfidf_lr": lambda mini: train.run_tfidf(mini, use_dom=True),
         "tfidf_lr_text": lambda mini: train.run_tfidf(mini, use_dom=False),
     }
-    for name in which or ("rules", "protectai", "dom_gbt", "tfidf_lr", "tfidf_lr_text"):
+    for name in which or tuple(run):
         run[name](mini=mini)
 
 
@@ -149,6 +152,19 @@ def train_deberta(
     train.run_deberta(cfg, mini=mini, level=level, name=name)
 
 
+@train_app.command("search")
+def train_search(
+    context: Annotated[str, typer.Option(help="C0 | C1 | C2")] = "C1",
+    lane: Annotated[int, typer.Option(help="This process's share of the grid.")] = 0,
+    lanes: Annotated[int, typer.Option(help="Processes sharing the grid.")] = 1,
+    mini: Mini = False,
+) -> None:
+    """PageGuard hyper-parameter grid (configs/models/deberta.yaml: search), val only."""
+    from pageguard.models import train
+
+    print(train.run_search(context, lane=lane, lanes=lanes, mini=mini))
+
+
 @train_app.command("pageguard")
 def train_pageguard(
     context: Annotated[str, typer.Option(help="C0 | C1 | C2")] = "C2",
@@ -163,6 +179,18 @@ def train_pageguard(
     train.run_pageguard(
         context, mini=mini, seeds=tuple(seeds or mcfg["seeds"]), k_hn=mcfg["hard_negatives"]
     )
+
+
+@train_app.command("predict")
+def train_predict(
+    names: Annotated[list[str], typer.Argument(help="Checkpoint names, e.g. pageguard_C1_s0.")],
+    splits: Annotated[list[str], typer.Option("--split", help="Splits to score.")] = ["test"],  # noqa: B006
+    mini: Mini = False,
+) -> None:
+    """Score splits with saved DeBERTa checkpoints, without training (after a test rebuild)."""
+    from pageguard.models import train
+
+    train.predict_saved(names, tuple(splits), mini=mini)
 
 
 @app.command("eval")

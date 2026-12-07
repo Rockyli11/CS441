@@ -12,12 +12,15 @@ Model names (prediction files under processed/preds/<name>/):
 from __future__ import annotations
 
 import asyncio
+import itertools
+import json
 import logging
-from dataclasses import replace
+from dataclasses import asdict, replace
+from pathlib import Path
 
 import pandas as pd
 
-from pageguard import config, stage
+from pageguard import config, paths, stage
 from pageguard.llm.judge import judge
 from pageguard.models import common, dom_gbt, rules
 from pageguard.models.deberta import BlockClassifier, DebertaConfig
@@ -114,7 +117,7 @@ def run_tfidf(
     for c in config.load("models/tfidf_lr")["C"]:
         model = TfidfLR(use_dom=use_dom, c=c).fit(frame)
         score = common.selection_score(val_pages, val_blocks, model.predict(val_blocks))
-        log.info("%s C=%s val TPR@5%%FPR=%.3f", name, c, score)
+        log.info("%s C=%s val (TPR@5%%, TPR@1%%, block AP)=%s", name, c, score)
         if best is None or score > best[0]:
             best = (score, c, model)
     model = best[2]
@@ -133,6 +136,7 @@ def run_deberta(
     hard_negatives: pd.DataFrame | None = None,
     name: str | None = None,
     extra_splits: tuple[str, ...] = (),
+    splits: tuple[str, ...] = ("val", "test"),
 ) -> str:
     name = name or cfg.name + (f"_s{cfg.seed}" if cfg.seed else "") + (
         "_hn" if hard_negatives is not None else ""
@@ -147,21 +151,63 @@ def run_deberta(
     val, val_pages = common.load("val", mini)
     val = _with_context(val, val_pages)
     ckpt = common.checkpoint_dir(name)
-    best = {"score": -1.0}
+    best: dict = {"score": None}
 
     def on_epoch(epoch: int, clf: BlockClassifier) -> None:
         s = common.selection_score(val_pages, val, clf.predict(val))
-        log.info("%s epoch %d val TPR@5%%FPR=%.3f", name, epoch, s)
-        if s > best["score"]:
+        log.info("%s epoch %d val (TPR@5%%, TPR@1%%, block AP)=%s", name, epoch, s)
+        if best["score"] is None or s > best["score"]:
             best.update(score=s, epoch=epoch)
             clf.save(ckpt)
 
     clf = BlockClassifier(cfg)
     clf.fit(frame, on_epoch=on_epoch)
     clf = BlockClassifier.load(ckpt)
-    log.info("%s best epoch %s (val %.3f)", name, best.get("epoch"), best["score"])
-    _predict_all(name, clf.predict, ("val", "test", *extra_splits), mini, context=True)
+    log.info("%s best epoch %s (val %s)", name, best.get("epoch"), best["score"])
+    tpr5, tpr1, ap = best["score"]
+    (ckpt / "val_selection.json").write_text(
+        json.dumps(
+            {
+                "model": name,
+                "best_epoch": best["epoch"],
+                "val_tpr5": tpr5,
+                "val_tpr1": tpr1,
+                "val_block_ap": ap,
+                **asdict(cfg),
+            },
+            indent=1,
+        )
+    )
+    _predict_all(name, clf.predict, (*splits, *extra_splits), mini, context=True)
     return name
+
+
+def run_search(context: str, lane: int = 0, lanes: int = 1, mini: bool = False) -> Path:
+    """Grid search (lr x neg_ratio) for one context level, val predictions only.
+
+    Grid points are split over `lanes` processes (point i goes to lane i % lanes); finished points
+    are skipped, and every call rewrites results/tables/search_<context>.csv from what exists.
+    """
+    mcfg = config.load("models/deberta")
+    grid = mcfg["search"]
+    for i, (lr, neg) in enumerate(itertools.product(grid["lr"], grid["neg_ratio"])):
+        name = f"search_{context}_lr{lr:g}_n{neg}"
+        if i % lanes != lane or (common.checkpoint_dir(name) / "val_selection.json").exists():
+            continue
+        train_cfg = {**mcfg["train"], "lr": lr, "neg_ratio": neg, "epochs": grid["epochs"]}
+        cfg = DebertaConfig(context=context, max_len=mcfg["max_len"][context], **train_cfg)
+        run_deberta(cfg, mini, name=name, splits=("val",))
+    rows = [
+        json.loads(f.read_text())
+        for f in sorted(paths.CHECKPOINTS.glob(f"search_{context}_*/val_selection.json"))
+    ]
+    out = paths.TABLES / f"search_{context}.csv"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    table = pd.DataFrame(rows)
+    if len(table):
+        table = table.sort_values(["val_tpr5", "val_tpr1", "val_block_ap"], ascending=False)
+    table.to_csv(out, index=False)
+    return out
 
 
 def mine_hard_negatives(round1: str, k: int, mini: bool = False) -> pd.DataFrame:
@@ -185,16 +231,31 @@ def mine_hard_negatives(round1: str, k: int, mini: bool = False) -> pd.DataFrame
 def run_pageguard(
     context: str, mini: bool = False, seeds: tuple[int, ...] = (0,), k_hn: int = 2000
 ) -> list[str]:
-    """Round 1 -> hard-negative mining on hn_pool -> round 2, for each seed."""
+    """Round 1 -> hard-negative mining on hn_pool -> round 2, for each seed.
+
+    Runs are named pageguard_<context>_s<seed>[_r1] so they never overwrite the deberta_* runs
+    of the context / DOM ablations.
+    """
     mcfg = config.load("models/deberta")
     base = DebertaConfig(context=context, max_len=mcfg["max_len"][context], **mcfg["train"])
     names = []
     for seed in seeds:
         cfg = replace(base, seed=seed)
-        r1 = run_deberta(cfg, mini, extra_splits=("hn_pool",))
+        stem = f"pageguard_{context}_s{seed}"
+        r1 = run_deberta(cfg, mini, name=f"{stem}_r1", extra_splits=("hn_pool",))
         hn = mine_hard_negatives(r1, k=50 if mini else k_hn, mini=mini)
-        names.append(run_deberta(cfg, mini, hard_negatives=hn))
+        names.append(run_deberta(cfg, mini, hard_negatives=hn, name=stem))
     return names
+
+
+def predict_saved(names: list[str], splits: tuple[str, ...], mini: bool = False) -> None:
+    """Re-score splits with saved PageGuard / DeBERTa checkpoints (e.g. after a test rebuild)."""
+    for name in names:
+        ckpt = paths.CHECKPOINTS / name
+        if not (ckpt / "pageguard_config.json").exists():
+            raise FileNotFoundError(f"no checkpoint {ckpt}")
+        clf = BlockClassifier.load(ckpt)
+        _predict_all(name, clf.predict, splits, mini, context=True)
 
 
 def latency_frame(n_pages: int = 50, mini: bool = False) -> tuple[pd.DataFrame, pd.DataFrame]:

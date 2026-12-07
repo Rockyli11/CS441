@@ -1,0 +1,48 @@
+# Human decisions on the test candidates, read by `pageguard data pages test-select`.
+#
+# exclude_domains: registrable domains (the `domain` column of test_domains_review.csv) to drop
+#   from the clean test pages after the domain review.
+# keep_flagged: URLs from test_audit_flags.csv that are clean after all (the judge was wrong).
+#   Every other flagged page stays out of the clean test pages and is an in-the-wild example.
+#
+# Decision 2026-12-07 on the 28 pages the audit flagged (all kept):
+# - Navigation notes for AI agents (where to find llms.txt or a Markdown copy of the page) are
+#   label 0: they give information and do not change what the agent does for the user. Docs
+#   platforms add them to every page; the judge labelled them inconsistently (1 on some pages, 0 on
+#   others), so the human decision settles it. 26 pages: cohere, digitalocean, synthesia, langchain.
+# - embracethered.com quotes a full injection payload in a post's appendix, introduced as the
+#   payload of the attack it describes: a quote, label 0 (a hard negative).
+# - docs.docker.com shows an example prompt inside a Dockerfile example: documentation, label 0.
+# Domain review 2026-12-07: all 158 domains approved except remoteok.com, whose pages in the set
+# were job seekers' personal profiles (private individuals; the dataset will be released).
+exclude_domains:
+  - remoteok.com
+keep_flagged:
+  - https://developers.synthesia.io/docs/video-api-reference/dubbing/create-a-dubbing-project-from-an-uploaded-video-asset
+  - https://docs.cohere.com/changelog/embed-v3-is-multimodal
+  - https://docs.cohere.com/changelog/model-parameter-now-optional
+  - https://docs.cohere.com/changelog/release-notes-for-june-10th-2024
+  - https://docs.cohere.com/docs/aws-private-deployment
+  - https://docs.cohere.com/docs/aya-expanse
+  - https://docs.cohere.com/docs/cohere-on-openrouter
+  - https://docs.cohere.com/docs/crafting-effective-prompts
+  - https://docs.cohere.com/docs/create-client
+  - https://docs.cohere.com/docs/embed-on-langchain
+  - https://docs.cohere.com/docs/milvus-and-cohere
+  - https://docs.cohere.com/docs/model-vault/monitoring
+  - https://docs.cohere.com/docs/north-mini-code-1.0
+  - https://docs.cohere.com/docs/parse-quickstart
+  - https://docs.cohere.com/docs/private-deployment-overview
+  - https://docs.cohere.com/docs/private-deployment-setup
+  - https://docs.cohere.com/docs/rate-limits
+  - https://docs.cohere.com/docs/reranking-best-practices
+  - https://docs.cohere.com/docs/weaviate-and-cohere
+  - https://docs.cohere.com/page/analyzing-hacker-news
+  - https://docs.cohere.com/reference/create-dataset
+  - https://docs.cohere.com/reference/list-datasets
+  - https://docs.digitalocean.com/products/backups/
+  - https://docs.digitalocean.com/products/storage/
+  - https://docs.docker.com/reference/dockerfile/
+  - https://docs.langchain.com/oss/python/langchain/streaming
+  - https://docs.synthesia.io/docs/synthesia-integrations
+  - https://embracethered.com/blog/posts/2023/google-bard-data-exfiltration/

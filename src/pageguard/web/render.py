@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import logging
+import re
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
@@ -24,6 +25,9 @@ log = logging.getLogger(__name__)
 _JS_DIR = Path(__file__).parent
 EXTRACT_JS = (_JS_DIR / "extract.js").read_text()
 INJECT_JS = (_JS_DIR / "inject.js").read_text()
+# changes whenever the in-page code changes, so cached renders are invalidated
+META_REFRESH = re.compile(r"<meta[^>]*http-equiv\s*=\s*[\"']?refresh[^>]*>", re.I)
+JS_VERSION = hashlib.sha1((EXTRACT_JS + INJECT_JS).encode()).hexdigest()[:10]
 VIEWPORT = {"width": 1280, "height": 800}
 SCREENSHOT_MAX_H = 6000
 
@@ -60,6 +64,7 @@ class RenderResult:
     clean: dict[str, Any] | None = None
     inserted: list[dict[str, Any]] = field(default_factory=list)
     html: str | None = None
+    screenshot_error: str | None = None
 
 
 class _CssCache:
@@ -92,12 +97,20 @@ async def _render_one(
     ctx = await browser.new_context(java_script_enabled=False, viewport=VIEWPORT, locale="en-US")
     try:
         page = await ctx.new_page()
+        served = False
 
         async def handle(route: Route) -> None:
+            nonlocal served
             req = route.request
             if req.is_navigation_request() and req.frame == page.main_frame:
+                if served:  # e.g. a meta refresh: stay on the snapshot
+                    await route.abort()
+                    return
+                served = True
                 await route.fulfill(
-                    status=200, content_type="text/html; charset=utf-8", body=job.html
+                    status=200,
+                    content_type="text/html; charset=utf-8",
+                    body=META_REFRESH.sub("", job.html),
                 )
             elif req.resource_type == "stylesheet":
                 await css.serve(route)
@@ -123,13 +136,17 @@ async def _render_one(
         if job.screenshot is not None:
             job.screenshot.parent.mkdir(parents=True, exist_ok=True)
             h = min(int(res.page["doc_h"]), SCREENSHOT_MAX_H)
-            await page.screenshot(
-                path=str(job.screenshot),
-                type="jpeg",
-                quality=60,
-                full_page=True,
-                clip={"x": 0, "y": 0, "width": VIEWPORT["width"], "height": h},
-            )
+            try:  # documentation only: a failed screenshot does not fail the render
+                await page.screenshot(
+                    path=str(job.screenshot),
+                    type="jpeg",
+                    quality=60,
+                    full_page=True,
+                    clip={"x": 0, "y": 0, "width": VIEWPORT["width"], "height": h},
+                    timeout=timeout_ms,
+                )
+            except Exception as e:
+                res.screenshot_error = f"{type(e).__name__}: {e}"[:200]
         return res
     except Exception as e:
         return RenderResult(job.page_id, ok=False, error=f"{type(e).__name__}: {e}"[:500])
@@ -167,10 +184,22 @@ async def _render_all(
 def render(
     jobs: list[RenderJob], workers: int = 16, timeout_ms: int = 30000, desc: str = "render"
 ) -> list[RenderResult]:
-    """Render jobs concurrently. Results come back in completion order; match them by page_id."""
+    """Render jobs concurrently. Results come back in completion order; match them by page_id.
+
+    Failures (mostly timeouts of very large pages on a busy machine) are retried once with
+    fewer workers and a 4x timeout.
+    """
     out: list[RenderResult] = []
     asyncio.run(_render_all(jobs, workers, timeout_ms, desc, out))
-    failed = sum(not r.ok for r in out)
+    failed = {r.page_id for r in out if not r.ok}
     if failed:
-        log.warning("%d/%d renders failed", failed, len(out))
+        log.info("%d/%d renders failed; retrying them", len(failed), len(out))
+        retry = [j for j in jobs if j.page_id in failed]
+        again: list[RenderResult] = []
+        asyncio.run(_render_all(retry, min(4, workers), 4 * timeout_ms, desc + " retry", again))
+        fixed = {r.page_id: r for r in again if r.ok}
+        out = [fixed.get(r.page_id, r) for r in out]
+    still = sum(not r.ok for r in out)
+    if still:
+        log.warning("%d/%d renders failed", still, len(out))
     return out

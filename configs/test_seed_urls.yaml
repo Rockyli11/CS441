@@ -1,0 +1,15 @@
+# Section seeds for hard-negative kinds that the domain-level fetch (configs/test_domains.yaml)
+# reaches too rarely: a random page of a docs site is seldom a prompt-engineering guide.
+# `pageguard data pages test-topup` fetches each seed plus pages it links to under the same path.
+# Every seed is on a domain already listed in test_domains.yaml, so it is excluded from train/val.
+prompt_engineering_docs:
+  - https://docs.claude.com/en/docs/build-with-claude/prompt-engineering/overview
+  - https://cookbook.openai.com/examples/gpt4-1_prompting_guide
+  - https://ai.google.dev/gemini-api/docs/prompting-strategies
+  - https://docs.mistral.ai/guides/prompting_capabilities/
+  - https://docs.cohere.com/docs/crafting-effective-prompts
+  - https://huggingface.co/docs/transformers/tasks/prompting
+  - https://python.langchain.com/docs/concepts/prompt_templates/
+  - https://docs.llamaindex.ai/en/stable/module_guides/models/prompts/
+  - https://learnprompting.org/docs/introduction
+  - https://www.promptingguide.ai/techniques

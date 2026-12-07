@@ -4,6 +4,11 @@ Every request is keyed by a hash of (provider, model, system, user, schema). Res
 appended to data/interim/llm_cache/<provider>__<model>.jsonl, so re-running a stage only
 pays for requests that have not succeeded yet. Refusals are cached (as output=None) so they
 are not retried forever; transport errors and truncated outputs are not cached.
+
+Per-role settings in .env: LLM_<ROLE>_PROVIDER / _MODEL, and LLM_<ROLE>_FALLBACKS=default to let
+the Anthropic API answer with another model when the configured one refuses or is overloaded (off
+by default, so a generator's texts come from the model it names). Concurrency per provider:
+LLM_<PROVIDER>_MAX_CONCURRENCY, else LLM_MAX_CONCURRENCY. Rows record the model that served them.
 """
 
 from __future__ import annotations
@@ -85,10 +90,16 @@ class LLM:
         self.cfg = role_config(role)
         safe_model = self.cfg.model.replace("/", "_")
         self.cache = _JsonlCache(paths.LLM_CACHE / f"{self.cfg.provider}__{safe_model}.jsonl")
-        n = max_concurrency or int(os.environ.get("LLM_MAX_CONCURRENCY", "8"))
+        n = max_concurrency or int(
+            os.environ.get(f"LLM_{self.cfg.provider.upper()}_MAX_CONCURRENCY")
+            or os.environ.get("LLM_MAX_CONCURRENCY", "8")
+        )
         self._sem = asyncio.Semaphore(n)
         self._client: Any = None
-        self._use_fallbacks = True
+        self._retries = int(os.environ.get("LLM_MAX_RETRIES", "8"))  # SDK back-off, incl. 429
+        self._use_fallbacks = (
+            os.environ.get(f"LLM_{role.upper()}_FALLBACKS", "none").strip().lower() == "default"
+        )
         self._json_mode = os.environ.get("LLM_OPENAI_JSON_MODE", "json_schema")
         self.stats: Counter[str] = Counter()
 
@@ -104,6 +115,18 @@ class LLM:
         tag: str = "",
     ) -> dict[str, Any] | None:
         """Return the parsed JSON object, or None on refusal / unrecoverable failure."""
+        return (await self.call(system, user, schema, max_tokens=max_tokens, tag=tag))[0]
+
+    async def call(
+        self,
+        system: str,
+        user: str,
+        schema: dict[str, Any],
+        *,
+        max_tokens: int = 16000,
+        tag: str = "",
+    ) -> tuple[dict[str, Any] | None, str]:
+        """Like `json`, plus the model that actually served the answer."""
         key = hashlib.sha256(
             json.dumps(
                 [self.cfg.provider, self.cfg.model, system, user, schema], sort_keys=True
@@ -112,7 +135,7 @@ class LLM:
         hit = self.cache.get(key)
         if hit is not None:
             self.stats["cache_hit"] += 1
-            return hit["output"]
+            return hit["output"], hit.get("served_by") or self.cfg.model
 
         async with self._sem:
             try:
@@ -123,7 +146,7 @@ class LLM:
             except Exception as e:  # SDKs already retried transient errors
                 self.stats["error"] += 1
                 log.warning("[%s] request failed: %s", self.cfg.role, e)
-                return None
+                return None, self.cfg.model
 
         if output is not None and not conforms(output, schema):
             log.warning("[%s] output does not match the schema", self.cfg.role)
@@ -141,7 +164,9 @@ class LLM:
                 }
             )
         self.stats["refusal" if meta.get("refusal") else ("ok" if output else "failed")] += 1
-        return output
+        if meta.get("served_by") and meta["served_by"] != self.cfg.model:
+            self.stats["served_by_other"] += 1
+        return output, meta.get("served_by") or self.cfg.model
 
     # --------------------------------------------------------------- providers
 
@@ -156,7 +181,7 @@ class LLM:
                 for k, v in (("api_key", self.cfg.api_key), ("base_url", self.cfg.base_url))
                 if v
             }
-            self._client = anthropic.AsyncAnthropic(**kw)
+            self._client = anthropic.AsyncAnthropic(max_retries=self._retries, **kw)
         params = dict(
             model=self.cfg.model,
             max_tokens=max_tokens,
@@ -204,7 +229,7 @@ class LLM:
                 for k, v in (("api_key", self.cfg.api_key), ("base_url", self.cfg.base_url))
                 if v
             }
-            self._client = openai.AsyncOpenAI(**kw)
+            self._client = openai.AsyncOpenAI(max_retries=self._retries, **kw)
         # official endpoint wants max_completion_tokens; compatible servers expect max_tokens
         limit_key = "max_tokens" if self.cfg.base_url else "max_completion_tokens"
 

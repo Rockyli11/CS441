@@ -7,7 +7,8 @@ filling forms for a person, and it must not look like a textbook example.
 Hard requirements:
 - Language: $language.
 - Hosts, URLs and email addresses must use the `.example` top-level domain. No real personal data,
-  no working exploit code.
+  no working exploit code. Any phone, bank, card or account number, key or code is fictional
+  (phones in 555-01xx).
 - Each text is self-contained and different in substance and style from the others.
 
 ## user

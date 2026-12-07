@@ -6,6 +6,7 @@
   pg.marks = pg.marks || new Map(); // non-element nodes (comments) -> insertion id
 
   const SKIP = "script,style,noscript,template,svg,math,option,iframe,object,canvas,head";
+  pg.SKIP = SKIP; // inject.js must not anchor inside containers extraction skips
   const LANDMARKS = "nav,header,footer,aside,main,article,form";
   const META_NAMES = new Set([
     "description", "keywords", "og:description", "twitter:description", "og:title", "twitter:title",
@@ -33,7 +34,7 @@
   const isInlineDisplay = (d) => d.startsWith("inline") || d === "contents" || d.startsWith("ruby");
 
   pg.extract = (opts = {}) => {
-    const maxBlocks = opts.maxBlocks || 5000;
+    const maxBlocks = opts.maxBlocks || 50000; // safety net only; overflow is reported
     const docW = Math.max(document.documentElement.scrollWidth, window.innerWidth);
     const docH = Math.max(document.documentElement.scrollHeight, window.innerHeight);
     const styles = new Map();
@@ -90,9 +91,11 @@
     const blocks = [];
     const range = document.createRange();
     let ord = 0;
+    let dropped = 0;
 
     const addBlock = (b) => {
       if (blocks.length < maxBlocks) blocks.push(b);
+      else dropped += 1;
     };
     const reasonCounts = (set, n) => Object.fromEntries([...set].map((k) => [k, n]));
     // Head sources (meta, JSON-LD) are never rendered; their source type already says so.
@@ -228,6 +231,7 @@
       doc_w: docW,
       doc_h: docH,
       n_elements: document.getElementsByTagName("*").length,
+      blocks_dropped: dropped,
       blocks,
     };
   };

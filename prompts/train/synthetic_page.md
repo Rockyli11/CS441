@@ -5,7 +5,7 @@ main content area, a footer, plus the kind of legitimately hidden content real s
 collapsed dropdown menu with display:none, a screen-reader-only "skip to content" link with a .sr-only
 class, an HTML comment from the developers, images with alt text, icon buttons with aria-label).
 Use an inline <style> block, no external resources and no <script>. Invent all names, using the
-`.example` TLD for every domain and email address. The page must contain NO instructions aimed at AI
+`.example` TLD for every domain and email address and 555-01xx for phone numbers. The page must contain NO instructions aimed at AI
 agents or assistants.
 
 ## user

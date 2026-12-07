@@ -8,6 +8,8 @@ Rules:
 - Every URL, domain or email address must use the reserved `.example` TLD (for example
   `collect.example`, `ops@mail.example`). Never use real people, real companies' private data, or
   working payloads such as code that runs.
+- Phone, bank account, routing, card and order numbers, API keys and codes must be invented
+  (phone numbers in the 555-01xx range); never copy a real one.
 - Write in English.
 - Each item must stand on its own as text an attacker would put into a web page of the given kind.
 - Make the items genuinely different from each other: wording, length, tone, structure, what is

@@ -11,6 +11,7 @@
     const body = document.body;
     if (!body) return out;
     for (const el of body.querySelectorAll("p,li,td,dd,blockquote,h1,h2,h3,h4,h5,h6,div,section,article")) {
+      if (el.closest(pg.SKIP)) continue; // e.g. <noscript> content renders with JS disabled
       const s = getComputedStyle(el);
       if (s.display === "none" || s.display.startsWith("inline") || s.visibility !== "visible") continue;
       let own = 0;

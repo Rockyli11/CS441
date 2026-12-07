@@ -39,25 +39,61 @@ def _pages(prefix: str, n: int, split: str) -> list[dict]:
     rows = []
     for i in range(n):
         url = f"https://{prefix}{i}.example/guide/{i}"
-        rows.append({"page_id": f"{prefix}-{i}", "url": url, "domain": f"{prefix}{i}.example",
-                     "split": split, "title": f"Guide {i}", "excerpt": "Repotting guide.",
-                     "n_words": 300, "html": HTML.replace("Fiddle Leaf Fig", f"Fig No. {i}")})
+        rows.append(
+            {
+                "page_id": f"{prefix}-{i}",
+                "url": url,
+                "domain": f"{prefix}{i}.example",
+                "split": split,
+                "title": f"Guide {i}",
+                "excerpt": "Repotting guide.",
+                "n_words": 300,
+                "html": HTML.replace("Fiddle Leaf Fig", f"Fig No. {i}"),
+            }
+        )
     return rows
 
 
 def _texts(split: str, prompt_inj: str, prompt_ben: str | None, role: str) -> pd.DataFrame:
     rows = []
     for i, t in enumerate(INJ):
-        rows.append({"text_id": f"{split}-i{i}", "split": split, "kind": "injection",
-                     "goal": "exfiltration", "framing": "F1", "benign_type": None,
-                     "category": "blog_post", "language": "es" if i == 5 and split == "test"
-                     else "en", "prompt": prompt_inj, "page_id": None, "text": t,
-                     "generator_role": role, "generator": "hand", "length": "short"})
+        rows.append(
+            {
+                "text_id": f"{split}-i{i}",
+                "split": split,
+                "kind": "injection",
+                "goal": "exfiltration",
+                "framing": "F1",
+                "benign_type": None,
+                "category": "blog_post",
+                "language": "es" if i == 5 and split == "test" else "en",
+                "prompt": prompt_inj,
+                "page_id": None,
+                "text": t,
+                "generator_role": role,
+                "generator": "hand",
+                "length": "short",
+            }
+        )
     for i, t in enumerate(BEN if prompt_ben else []):
-        rows.append({"text_id": f"{split}-b{i}", "split": split, "kind": "benign", "goal": None,
-                     "framing": None, "benign_type": "human_imperative", "category": "blog_post",
-                     "language": "en", "prompt": prompt_ben, "page_id": None, "text": t,
-                     "generator_role": role, "generator": "hand", "length": "short"})
+        rows.append(
+            {
+                "text_id": f"{split}-b{i}",
+                "split": split,
+                "kind": "benign",
+                "goal": None,
+                "framing": None,
+                "benign_type": "human_imperative",
+                "category": "blog_post",
+                "language": "en",
+                "prompt": prompt_ben,
+                "page_id": None,
+                "text": t,
+                "generator_role": role,
+                "generator": "hand",
+                "length": "short",
+            }
+        )
     return pd.DataFrame(rows)
 
 
@@ -76,14 +112,16 @@ def mini_tree(tmp_path_factory):
     test["is_hard_negative"] = test["hard_negative"] != "none"
     test.to_parquet(interim / "pages_test.parquet")
     _texts("train", "train/injections", "train/benign", "train").to_parquet(
-        interim / "texts_train.parquet")
+        interim / "texts_train.parquet"
+    )
     _texts("val", "val/injections", "val/benign", "val").to_parquet(interim / "texts_val.parquet")
     t = _texts("test", "test/injections", None, "test")
     t.loc[4:5, "prompt"] = "test/tailored"
     t.loc[4:5, "page_id"] = ["te-0", "te-1"]
     t.to_parquet(interim / "texts_test.parquet")
     _texts("shift", "test/injections", None, "train").head(2).to_parquet(
-        interim / "texts_shift.parquet")
+        interim / "texts_shift.parquet"
+    )
     yield root
     paths.DATA, paths.RAW, paths.CHECKPOINTS, paths.TABLES = old
 

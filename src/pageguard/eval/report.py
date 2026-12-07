@@ -5,6 +5,7 @@ Writes CSV tables to results/tables/ (or results/tables/mini/ for --mini runs)."
 from __future__ import annotations
 
 import logging
+import re
 from pathlib import Path
 
 import numpy as np
@@ -50,6 +51,45 @@ def _test_meta(mini: bool) -> pd.DataFrame:
     return meta.drop_duplicates("variant_id").set_index("variant_id")
 
 
+SEEDED = re.compile(r"^(?P<stem>.+)_s(?P<seed>\d+)(?P<round1>_r1)?$")
+
+
+def seed_groups(models: list[str]) -> dict[str, list[str]]:
+    """Runs that differ only in the seed: pageguard_C1_s0 ... -> 'pageguard_C1 (seed mean)'."""
+    groups: dict[str, list[str]] = {}
+    for m in models:
+        if hit := SEEDED.match(m):
+            key = hit["stem"] + (hit["round1"] or "")
+            groups.setdefault(f"{key} (seed mean)", []).append(m)
+    return {g: ms for g, ms in groups.items() if len(ms) > 1}
+
+
+def seed_summary(main: pd.DataFrame, groups: dict[str, list[str]]) -> pd.DataFrame:
+    """Mean and standard deviation over seeds of every main-table metric."""
+    rows = []
+    num = main.select_dtypes("number").columns
+    for g, members in groups.items():
+        sub = main.set_index("model").loc[members, num]
+        rows.append({"group": g, "n_seeds": len(members), "stat": "mean", **sub.mean()})
+        rows.append({"group": g, "n_seeds": len(members), "stat": "sd", **sub.std(ddof=1)})
+    return pd.DataFrame(rows)
+
+
+def comparison_pairs(
+    models: list[str], groups: dict[str, list[str]], reference: str
+) -> list[tuple[str, str]]:
+    """(a, b) pairs reported as a - b: round 2 vs round 1 per seed and on the seed means, and
+    each seed mean vs the reference model."""
+    pairs = [(m[: -len("_r1")], m) for m in models if m.endswith("_r1") and m[:-3] in models]
+    for g in groups:
+        r1 = g.replace(" (seed mean)", "_r1 (seed mean)")
+        if r1 in groups:
+            pairs.append((g, r1))
+        if reference not in groups[g]:
+            pairs.append((g, reference))
+    return pairs
+
+
 def evaluate(
     models: list[str] | None = None, reference: str | None = None, mini: bool = False, b: int = 2000
 ) -> Path:
@@ -90,8 +130,10 @@ def evaluate(
         "page_auroc": stats.auroc,
         "page_pauc10": stats.pauc10,
     }
+    boots: dict[str, pd.DataFrame] = {}
     for name, fn in metrics.items():
         boot = stats.cluster_bootstrap(pos_s, neg_s, pos_clusters, neg_clusters, fn, b=b)
+        boots[name] = boot
         for m in models:
             lo, hi = stats.ci(boot[m].to_numpy())
             dlo, dhi = stats.ci((boot[reference] - boot[m]).to_numpy())
@@ -117,6 +159,29 @@ def evaluate(
             lo, hi = stats.ci(boot[m].to_numpy())
             ci_rows.append({"model": m, "metric": name, "ci_lo": lo, "ci_hi": hi})
     pd.DataFrame(ci_rows).to_csv(out_dir / "bootstrap_ci.csv", index=False)
+
+    groups = seed_groups(models)
+    seed_summary(main, groups).to_csv(out_dir / "seeds.csv", index=False)
+    pair_rows = []
+    for name, fn in metrics.items():
+        boot = boots[name].copy()
+        point = {m: fn(pos_s[m], neg_s[m]) for m in models}
+        for g, members in groups.items():  # a seed group scores as the mean over its seeds
+            boot[g] = boot[members].mean(axis=1)
+            point[g] = float(np.mean([point[m] for m in members]))
+        for a, b_ in comparison_pairs(models, groups, reference):
+            lo, hi = stats.ci((boot[a] - boot[b_]).to_numpy())
+            pair_rows.append(
+                {
+                    "model_a": a,
+                    "model_b": b_,
+                    "metric": name,
+                    "diff": point[a] - point[b_],
+                    "ci_lo": lo,
+                    "ci_hi": hi,
+                }
+            )
+    pd.DataFrame(pair_rows).to_csv(out_dir / "pair_diffs.csv", index=False)
 
     # ---- supporting tests vs reference (assume independence; reported as secondary)
     sup = []
@@ -190,7 +255,9 @@ def evaluate(
                     )
         _, neg = main_pages(pages)
         neg = neg.assign(flag=neg["score"] >= t)
-        for dim in ("category", "hard_negative"):
+        for dim in ("category", "hard_negative", "hidden_heavy"):
+            if dim not in neg:
+                continue
             for val, r in neg.groupby(dim)["flag"].agg(["mean", "size"]).iterrows():
                 fpr_rows.append(
                     {"model": m, "dim": dim, "value": val, "fpr": r["mean"], "n": r["size"]}

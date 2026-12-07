@@ -28,6 +28,7 @@ from urllib.robotparser import RobotFileParser
 import httpx
 import lxml.etree
 import pandas as pd
+import yaml
 from tqdm import tqdm
 from warcio.archiveiterator import ArchiveIterator
 
@@ -261,10 +262,21 @@ async def _fetch_domain(
     base = str(home.url).rstrip("/") if home is not None else f"https://{domain}"
     probes = [base + p for p in PROBE_PATHS if ok(base + p)]
     queue = rng.sample(content, min(len(content), 3 * n_pages)) + probes
+    return await _fetch_pages(client, queue, n_pages + len(probes), domain, kind, delay)
 
+
+async def _fetch_pages(
+    client: httpx.AsyncClient,
+    queue: list[str],
+    limit: int,
+    domain: str,
+    kind: str,
+    delay: float,
+) -> list[dict[str, Any]]:
+    """Fetch URLs in order until `limit` HTML pages of the right size on `domain` are collected."""
     pages: list[dict[str, Any]] = []
     for url in queue:
-        if len(pages) >= n_pages + len(probes):
+        if len(pages) >= limit:
             break
         await asyncio.sleep(delay)
         resp = await _get(client, url)
@@ -349,6 +361,104 @@ def test_fetch(mini: bool = False, force: bool = False) -> Path:
         failed_domains=sorted(set(domains) - set(per_domain.index)),
     )
     log.info("test candidates: %d pages from %d/%d domains", len(df), len(per_domain), len(domains))
+    return out
+
+
+# ------------------------------------------------------------ test: section top-up for rare kinds
+
+
+async def _fetch_section(
+    client: httpx.AsyncClient,
+    seed_url: str,
+    kind: str,
+    n_pages: int,
+    rng: random.Random,
+    delay: float,
+    allowed: set[str],
+) -> list[dict[str, Any]]:
+    """The seed page plus pages it links to under the same path prefix (one docs section)."""
+    seed = await _get(client, seed_url)
+    if (
+        seed is None
+        or seed.status_code != 200
+        or "html" not in seed.headers.get("content-type", "")
+    ):
+        log.warning("seed %s unreachable", seed_url)
+        return []
+    final = str(seed.url)
+    domain = etld1(final)
+    if domain not in allowed:  # e.g. a redirect to a domain that was not removed from train
+        log.warning("seed %s lands on %s, which is not a test domain; skipped", seed_url, domain)
+        return []
+    host = urlsplit(final).hostname or domain
+    robots = RobotFileParser()
+    r = await _get(client, f"https://{host}/robots.txt")
+    robots.parse(r.text.splitlines() if r is not None and r.status_code == 200 else [])
+    prefix = final.split("#")[0].rsplit("/", 1)[0] + "/"
+    doc = parse(seed.text)
+    found = {u.split("#")[0] for u in links(doc, final)} if doc is not None else set()
+    section = sorted(
+        u
+        for u in found
+        if u.startswith(prefix)
+        and u.rstrip("/") != final.rstrip("/")
+        and "?" not in u
+        and not MEDIA_EXT.search(u)
+        and robots.can_fetch(USER_AGENT, u)
+    )
+    queue = [final, *rng.sample(section, min(len(section), 3 * n_pages))]
+    return await _fetch_pages(client, queue, n_pages, domain, kind, delay)
+
+
+def test_topup(mini: bool = False, force: bool = False) -> Path:
+    """Extra candidates for hard-negative kinds the domain-level fetch under-samples.
+
+    Seeds come from configs/test_seed_urls.yaml (kind -> section URLs). Only seeds on domains that
+    are already in configs/test_domains.yaml are used: those domains were removed from the
+    train / val / HN-pool sample, so the extra pages cannot leak.
+    """
+    cfg = config.load("data")
+    seeds = {u: kind for kind, urls in config.load("test_seed_urls").items() for u in urls}
+    if mini:
+        seeds = dict(list(seeds.items())[:2])
+    out_dir = paths.RAW / ("mini" if mini else "") / "test_pages"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    out = out_dir / "candidates_topup.parquet"
+    n_pages = cfg["pages"]["test"]["candidates_per_domain"]
+    run_cfg = {"seeds": seeds, "per_seed": n_pages, "seed": cfg["seed"]}
+    if not force and stage.is_done(out, run_cfg):
+        log.info("test top-up candidates up to date: %s", out)
+        return out
+    allowed = {etld1(d) for d in test_domain_list()}
+
+    async def run() -> list[list[dict[str, Any]]]:
+        async with httpx.AsyncClient(
+            headers={"User-Agent": USER_AGENT, "Accept-Language": "en-US,en;q=0.9"},
+            follow_redirects=True,
+            timeout=20,
+        ) as client:
+            return await asyncio.gather(
+                *(
+                    _fetch_section(
+                        client, u, kind, n_pages, random.Random(f"{cfg['seed']}-{u}"), 1.0, allowed
+                    )
+                    for u, kind in seeds.items()
+                )
+            )
+
+    results = asyncio.run(run())
+    rows = [p for ps in results for p in ps]
+    df = pd.DataFrame(rows, columns=CC_COLUMNS[:-1]).drop_duplicates("url")
+    df["source"] = "live_seed"
+    df.to_parquet(out)
+    stage.write_manifest(
+        out,
+        run_cfg,
+        pages=len(df),
+        by_domain=df["domain"].value_counts().to_dict(),
+        pages_per_seed={u: len(ps) for u, ps in zip(seeds, results, strict=True)},
+    )
+    log.info("test top-up: %d pages from %d seeds", len(df), len(seeds))
     return out
 
 
@@ -556,14 +666,18 @@ SYNTHETIC_TOPICS = (
 )
 
 
-def _synthetic_ok(html: str) -> tuple[str, int] | None:
-    """(title, visible words) if the page parses, has a title and >= 300 words; else None."""
+# minimum visible words; a webmail view (folder list + one message) is naturally short
+SYNTHETIC_MIN_WORDS = {"email_webmail": 200}
+
+
+def _synthetic_ok(html: str, category: str) -> tuple[str, int] | None:
+    """(title, visible words) if the page parses, has a title and enough words; else None."""
     doc = parse(html)
     if doc is None:
         return None
     title, text = title_and_text(doc)
     n = len(text.split())
-    return (title, n) if title and n >= 300 else None
+    return (title, n) if title and n >= SYNTHETIC_MIN_WORDS.get(category, 300) else None
 
 
 async def synthetic_pages(slots: list[tuple[int, str]], seed: int) -> list[dict[str, Any]]:
@@ -585,10 +699,10 @@ async def synthetic_pages(slots: list[tuple[int, str]], seed: int) -> list[dict[
             category_desc=SYNTHETIC_CATEGORIES[cat],
             seed_hint=hint,
         )
-        out = await llm.json(
+        out, served_by = await llm.call(
             system, user, PAGE_SCHEMA, max_tokens=24000, tag="train/synthetic_page"
         )
-        ok = _synthetic_ok(out["html"]) if out else None
+        ok = _synthetic_ok(out["html"], cat) if out else None
         if not ok:
             return None
         pid = f"syn-{hashlib.sha1(f'{seed}|{i}'.encode()).hexdigest()[:12]}"
@@ -602,7 +716,7 @@ async def synthetic_pages(slots: list[tuple[int, str]], seed: int) -> list[dict[
             "title": ok[0],
             "n_words": ok[1],
             "html": out["html"],
-            "generator": llm.cfg.model,
+            "generator": served_by,
         }
 
     res = await gather([one(i, b) for i, b in slots], desc="synthetic pages")
@@ -615,7 +729,12 @@ def synthetic(mini: bool = False, force: bool = False) -> Path:
     cfg = config.load("data")
     n = 8 if mini else cfg["pages"]["synthetic_train_pages"]
     out = stage.layer("interim", mini) / "pages_synthetic.parquet"
-    run_cfg = {"n": n, "model": LLM("train").cfg.model, "seed": cfg["seed"]}
+    run_cfg = {
+        "n": n,
+        "model": LLM("train").cfg.model,
+        "seed": cfg["seed"],
+        "min_words": SYNTHETIC_MIN_WORDS,
+    }
     if not force and stage.is_done(out, run_cfg):
         return out
     pages: dict[int, dict[str, Any]] = {}
@@ -641,18 +760,21 @@ def synthetic(mini: bool = False, force: bool = False) -> Path:
 
 # ------------------------------------------------------------------ test: categorise and select
 
-CATEGORY_SCHEMA = {
-    "type": "object",
-    "properties": {
-        "category": {"type": "string"},
-        "hard_negative": {"type": "string"},
-        "english": {"type": "boolean"},
-        "usable": {"type": "boolean"},
-        "summary": {"type": "string"},
-    },
-    "required": ["category", "hard_negative", "english", "usable", "summary"],
-    "additionalProperties": False,
-}
+
+def _category_schema(tax: dict[str, Any]) -> dict[str, Any]:
+    """Answers are restricted to the taxonomy (a free string once produced "hard_heavy")."""
+    return {
+        "type": "object",
+        "properties": {
+            "category": {"type": "string", "enum": [*tax["page_categories"], "other"]},
+            "hard_negative": {"type": "string", "enum": [*tax["hard_negative_types"], "none"]},
+            "english": {"type": "boolean"},
+            "usable": {"type": "boolean"},
+            "summary": {"type": "string"},
+        },
+        "required": ["category", "hard_negative", "english", "usable", "summary"],
+        "additionalProperties": False,
+    }
 
 
 async def _categorise(df: pd.DataFrame) -> list[dict[str, Any] | None]:
@@ -660,6 +782,7 @@ async def _categorise(df: pd.DataFrame) -> list[dict[str, Any] | None]:
     llm = LLM("judge")
     cats = ", ".join(tax["page_categories"])
     hns = ", ".join(tax["hard_negative_types"])
+    schema = _category_schema(tax)
 
     async def one(row: dict[str, Any]) -> dict[str, Any] | None:
         system, user = prompts.load(
@@ -671,9 +794,13 @@ async def _categorise(df: pd.DataFrame) -> list[dict[str, Any] | None]:
             title=row["title"],
             excerpt=row["excerpt"],
         )
-        return await llm.json(
-            system, user, CATEGORY_SCHEMA, max_tokens=4000, tag="judge/page_category"
+        res = await llm.json(system, user, schema, max_tokens=4000, tag="judge/page_category")
+        valid = (
+            res is not None
+            and res["category"] in schema["properties"]["category"]["enum"]
+            and res["hard_negative"] in schema["properties"]["hard_negative"]["enum"]
         )
+        return res if valid else None
 
     out = await gather([one(r) for r in df.to_dict("records")], desc="categorise test pages")
     log.info("categorise %s", dict(llm.stats))
@@ -705,30 +832,20 @@ def _round_robin(
     return picked
 
 
-def test_select(mini: bool = False, force: bool = False) -> Path:
-    cfg = config.load("data")
-    tcfg = cfg["pages"]["test"]
-    src_dir = paths.RAW / ("mini" if mini else "") / "test_pages"
-    srcs = [
-        p for p in (src_dir / "candidates.parquet", src_dir / "candidates_cc.parquet") if p.exists()
-    ]
-    out = stage.layer("interim", mini) / "pages_test.parquet"
-    n_clean = cfg["mini"]["pages_per_split"] if mini else tcfg["n_clean_pages"]
-    n_hn = n_clean // 4 if mini else tcfg["n_hard_negative_pages"]
-    run_cfg = {
-        "test": tcfg,
-        "n_clean": n_clean,
-        "model": LLM("judge").cfg.model,
-        "source": stage.config_hash(
-            [u for p in srcs for u in pd.read_parquet(p, columns=["url"])["url"]]
-        ),
-    }
-    if not force and stage.is_done(out, run_cfg):
-        return out
+TEST_SOURCES = ("candidates.parquet", "candidates_cc.parquet", "candidates_topup.parquet")
+EXCLUSIONS = "test_exclusions.yaml"
 
+
+def test_candidates(mini: bool = False) -> tuple[pd.DataFrame, int]:
+    """Every fetched test candidate that passes the static filters, with title and excerpt.
+
+    Returns the candidates and the number of pages fetched before filtering.
+    """
+    src_dir = paths.RAW / ("mini" if mini else "") / "test_pages"
+    srcs = [src_dir / f for f in TEST_SOURCES if (src_dir / f).exists()]
     df = pd.concat([pd.read_parquet(p) for p in srcs], ignore_index=True)
     df["source"] = df["source"].fillna("live") if "source" in df else "live"
-    df = df.drop_duplicates("url")
+    df = df.drop_duplicates("url").reset_index(drop=True)
     meta = []
     for html in df["html"]:
         doc = parse(html)
@@ -741,19 +858,80 @@ def test_select(mini: bool = False, force: bool = False) -> Path:
                 "english_static": is_english(text, 0.1) if text else False,
             }
         )
-    df = pd.concat([df.reset_index(drop=True), pd.DataFrame(meta)], axis=1)
-    n_fetched = len(df)
-    df = df[(df.n_words >= 120) & df.english_static].reset_index(drop=True)
+    df = pd.concat([df, pd.DataFrame(meta)], axis=1)
+    keep = (df.n_words >= 120) & df.english_static
+    return df[keep].reset_index(drop=True), len(df)
+
+
+def test_exclusions() -> dict[str, list[str]]:
+    """Human decisions from annotations/test_exclusions.yaml."""
+    path = paths.ANNOTATIONS / EXCLUSIONS
+    data = (yaml.safe_load(path.read_text()) if path.exists() else None) or {}
+    return {k: sorted(data.get(k) or []) for k in ("exclude_domains", "keep_flagged")}
+
+
+def test_select(mini: bool = False, force: bool = False) -> Path:
+    """Categorise the audited candidates and balance them into the clean test pages.
+
+    Left out before categorising: pages that failed to render, domains a human removed, and pages
+    where the audit found a real instruction aimed at AI agents (unless a human kept them).
+    """
+    from pageguard.data import audit
+
+    cfg = config.load("data")
+    tax = config.load("taxonomy")
+    tcfg = cfg["pages"]["test"]
+    out = stage.layer("interim", mini) / "pages_test.parquet"
+    n_clean = cfg["mini"]["pages_per_split"] if mini else tcfg["n_clean_pages"]
+    n_hn = n_clean // 4 if mini else tcfg["n_hard_negative_pages"]
+    df, n_fetched = test_candidates(mini)
+    audited = pd.read_parquet(audit.audit_path(mini)).set_index("page_id")
+    if missing := set(df.page_id) - set(audited.index):
+        raise RuntimeError(f"{len(missing)} test candidates are not audited: run test-audit first")
+    exclusions = test_exclusions()
+    run_cfg = {
+        "test": tcfg,
+        "n_clean": n_clean,
+        "model": LLM("judge").cfg.model,
+        "schema": _category_schema(tax),
+        "source": stage.config_hash(sorted(df.url)),
+        "audit": stage.config_hash(
+            audited[["flagged", "render_ok", "hidden_share"]].round(4).reset_index().values.tolist()
+        ),
+        "exclusions": exclusions,
+        "hidden_heavy_min_share": tax["hidden_heavy_min_share"],
+    }
+    if not force and stage.is_done(out, run_cfg):
+        return out
+
+    for col in ("render_ok", "flagged", "hidden_share"):
+        df[col] = df.page_id.map(audited[col])
+    excluded_domain = df.domain.isin(exclusions["exclude_domains"])
+    flagged = df.flagged & ~df.url.isin(exclusions["keep_flagged"])
+    left_out = excluded_domain | flagged | ~df.render_ok
+    counts = {
+        "after_static_filters": len(df),
+        "render_failed": int((~df.render_ok).sum()),
+        "excluded_domain": int(excluded_domain.sum()),
+        "flagged_by_audit": int(df.flagged.sum()),
+        "flagged_kept_by_human": int((df.flagged & ~flagged).sum()),
+    }
+    df = df[~left_out].reset_index(drop=True)
     labels = asyncio.run(_categorise(df))
     df["category"] = [x["category"] if x else None for x in labels]
     df["hard_negative"] = [x["hard_negative"] if x else None for x in labels]
     df["summary"] = [x["summary"] if x else None for x in labels]
-    ok = [bool(x and x["english"] and x["usable"]) for x in labels]
-    usable = df[ok].copy()
+    df["hidden_heavy"] = df.hidden_share >= tax["hidden_heavy_min_share"]
+    df["usable"] = [bool(x and x["english"] and x["usable"]) for x in labels]
+    df.drop(columns=["html"]).to_parquet(out.with_name("test_candidates.parquet"))
+    usable = df[df.usable].copy()
 
-    rng = random.Random(f"{cfg['seed']}-test-select")
-    recs = usable.to_dict("records")
-    rng.shuffle(recs)
+    # a fixed pseudo-random order per page (not a shuffle of the whole list), so that leaving a
+    # domain out after review only replaces that domain's pages
+    recs = sorted(
+        usable.to_dict("records"),
+        key=lambda r: hashlib.sha1(f"{cfg['seed']}-test-select-{r['page_id']}".encode()).digest(),
+    )
     per_domain: Counter[str] = Counter()
     taken: set[str] = set()
     hn_groups: dict[str, list[dict[str, Any]]] = {}
@@ -768,7 +946,7 @@ def test_select(mini: bool = False, force: bool = False) -> Path:
         cat_groups, n_clean - len(picked), per_domain, tcfg["max_pages_per_domain"], taken
     )
     sel = pd.DataFrame(picked).sort_values("page_id").reset_index(drop=True)
-    sel["is_hard_negative"] = sel["hard_negative"].fillna("none") != "none"
+    sel["is_hard_negative"] = (sel["hard_negative"].fillna("none") != "none") | sel.hidden_heavy
     sel.to_parquet(out)
 
     review = (
@@ -777,6 +955,7 @@ def test_select(mini: bool = False, force: bool = False) -> Path:
             pages=("page_id", "size"),
             categories=("category", lambda s: ";".join(sorted(set(s)))),
             hard_negative=("hard_negative", lambda s: ";".join(sorted(set(s) - {"none"}))),
+            hidden_heavy_pages=("hidden_heavy", "sum"),
             example_url=("url", "first"),
         )
         .reset_index()
@@ -789,10 +968,13 @@ def test_select(mini: bool = False, force: bool = False) -> Path:
         out,
         run_cfg,
         fetched=n_fetched,
-        after_static_filters=len(df),
+        **counts,
+        categorised=len(df),
         usable=len(usable),
         selected=len(sel),
         hard_negatives=int(sel.is_hard_negative.sum()),
+        hard_negative_types=sel.hard_negative.value_counts().to_dict(),
+        hidden_heavy=int(sel.hidden_heavy.sum()),
         domains=int(sel.domain.nunique()),
         categories=sel.category.value_counts().to_dict(),
     )

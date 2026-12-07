@@ -145,3 +145,32 @@ def test_long_block_chunks_keep_labels():
     assert len(rows) > 1
     assert [r["label"] for r in rows].count(1) == 1
     assert rows[-1]["label"] == 1
+
+
+def test_no_anchor_inside_skipped_containers():
+    """With JS disabled <noscript> content renders, but extraction skips it: never anchor there."""
+    filler = "This paragraph is long enough to be chosen as an insertion anchor by inject.js. " * 2
+    html = (
+        "<html><head><title>t</title></head><body>"
+        f"<noscript><p>{filler}</p><p>{filler}</p><p>{filler}</p></noscript>"
+        f"<object data='x.swf'><p>{filler}</p></object>"
+        f"<p>{filler}</p></body></html>"
+    )
+    jobs = [
+        RenderJob(f"n{i}", URL, html, insertions=[Insertion("x", PAYLOAD, "visible_inline", pos)])
+        for i, pos in enumerate((0.0, 0.3, 0.6, 1.0))
+    ]
+    for res in render(jobs, workers=4):
+        assert res.inserted[0]["n_anchors"] == 1
+        rows = page_blocks(res.page_id, res.page, {"x": "injection"})
+        assert sum(r["label"] for r in rows) == 1
+
+
+def test_meta_refresh_does_not_navigate_away():
+    html = (
+        '<html><head><title>t</title><meta http-equiv="refresh" content="0; url=https://x.example/">'
+        "</head><body><p>Snapshot text that must still be extracted after load.</p></body></html>"
+    )
+    res = render([RenderJob("r", URL, html, extract_clean=True)], workers=1)[0]
+    assert res.ok, res.error
+    assert any("Snapshot text" in b["text"] for b in res.page["blocks"])

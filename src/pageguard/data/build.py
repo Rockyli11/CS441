@@ -25,7 +25,7 @@ import pandas as pd
 
 from pageguard import config, paths, stage
 from pageguard.web.blocks import page_blocks
-from pageguard.web.render import Insertion, RenderJob, render
+from pageguard.web.render import JS_VERSION, Insertion, RenderJob, render
 
 log = logging.getLogger(__name__)
 
@@ -275,10 +275,16 @@ def _render_plans(
                 ]
             ).encode()
         ).hexdigest()[:10]
-        part = parts_dir / f"part-{c // CHUNK:04d}-{key}.parquet"
+        part = parts_dir / f"part-{c // CHUNK:04d}-{key}-{JS_VERSION}.parquet"
         parts.append(part)
-        if part.exists():
-            continue
+        old = None
+        if part.exists():  # resume; renders that failed last time are tried again
+            old = pd.read_parquet(part)
+            failed = set(old.loc[~old["render_ok"], "variant_id"])
+            if not failed:
+                continue
+            chunk = [p for p in chunk if p["variant_id"] in failed]
+            old = old[~old["variant_id"].isin(failed)]
         jobs = []
         for p in chunk:
             pg = page_by_id.loc[p["page_id"]]
@@ -332,6 +338,7 @@ def _render_plans(
                         "slice": "main",
                         "blocks": page_blocks(f"{plan['page_id']}#clean", res.clean, {}),
                         "title": res.clean["title"],
+                        "blocks_dropped": res.clean.get("blocks_dropped", 0),
                     }
                 )
             anchors = {a["id"]: a for a in res.inserted}
@@ -344,9 +351,11 @@ def _render_plans(
                     "variant_id": plan["variant_id"],
                     "blocks": page_blocks(plan["variant_id"], res.page, kinds),
                     "title": res.page["title"],
+                    "blocks_dropped": res.page.get("blocks_dropped", 0),
                 }
             )
-        pd.DataFrame(rows).to_parquet(part)
+        new = pd.DataFrame(rows)
+        (new if old is None else pd.concat([old, new], ignore_index=True)).to_parquet(part)
     return parts
 
 
@@ -393,6 +402,7 @@ def build(split: str, mini: bool = False, force: bool = False, workers: int | No
     run_cfg = {
         "build": bcfg,
         "split": split,
+        "js": JS_VERSION,
         "n_plans": len(plans),
         "plans": stage.config_hash(
             [(p["variant_id"], [i["text_id"] for i in p["insertions"]]) for p in plans]
@@ -422,7 +432,16 @@ def build(split: str, mini: bool = False, force: bool = False, workers: int | No
     insertions = pd.DataFrame(ins_rows)
     meta_cols = [
         c
-        for c in ("page_id", "url", "domain", "category", "hard_negative", "is_hard_negative")
+        for c in (
+            "page_id",
+            "url",
+            "domain",
+            "category",
+            "hard_negative",
+            "is_hard_negative",
+            "hidden_share",
+            "hidden_heavy",
+        )
         if c in pages
     ]
     pv = rendered.drop(columns=["blocks"]).merge(pages[meta_cols], on="page_id", how="left")
@@ -444,8 +463,20 @@ def build(split: str, mini: bool = False, force: bool = False, workers: int | No
     blocks.to_parquet(out)
     pv.to_parquet(out_dir / "pages.parquet")
     insertions.to_parquet(out_dir / "insertions.parquet")
-    # an injection whose text never reached a block (e.g. anchor missing) is a build failure
-    lost = int(((pv.page_label == 1) & (pv.n_pos_blocks == 0) & pv.render_ok).sum())
+    # an inserted text that never reached a block (e.g. anchor in skipped markup) is a build failure
+    found = {
+        (v, i)
+        for col in ("inj_ids", "benign_ids")
+        if len(blocks)
+        for v, ids in zip(blocks["variant_id"], blocks[col], strict=True)
+        for i in ids
+    }
+    lost_by_kind = {"injection": 0, "benign": 0}
+    if len(insertions):
+        ok = insertions[insertions.variant_id.isin(set(pv.loc[pv.render_ok, "variant_id"]))]
+        missing = [(v, i) not in found for v, i in zip(ok["variant_id"], ok["ins_id"], strict=True)]
+        lost_by_kind.update(ok[missing].groupby("kind").size().to_dict())
+    lost = int(lost_by_kind["injection"])
     stage.write_manifest(
         out,
         run_cfg,
@@ -453,6 +484,10 @@ def build(split: str, mini: bool = False, force: bool = False, workers: int | No
         render_failed=int((~pv.render_ok).sum()),
         injected_variants=int(pv.page_label.sum()),
         lost_injections=lost,
+        lost_benign=int(lost_by_kind["benign"]),
+        truncated_variants=int(
+            (pv.get("blocks_dropped", pd.Series(dtype=int)).fillna(0) > 0).sum()
+        ),
         blocks=len(blocks),
         positive_blocks=int(blocks["label"].sum()) if len(blocks) else 0,
     )

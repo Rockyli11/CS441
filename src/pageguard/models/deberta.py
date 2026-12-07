@@ -1,8 +1,9 @@
 """PageGuard: DeBERTa-v3 block classifier with DOM marker tokens and page context.
 
 Input = segment A: DOM markers + block text; segment B (C1/C2): [CTX] page title, and for C2
-[PREV]/[NEXT] neighbouring blocks. Context is pre-truncated so truncation only ever cuts the
-block text, never the markers.
+[PREV]/[NEXT] neighbouring blocks. Context parts are pre-truncated to fixed token budgets (words
+are not tokens: a CJK title or a long URL is one "word"), so truncation only ever cuts the end of
+the block text, never the markers or the context.
 """
 
 from __future__ import annotations
@@ -42,36 +43,43 @@ class DebertaConfig:
     neg_ratio: int = 10
     seed: int = 0
     base: str = "microsoft/deberta-v3-small"
-    ctx_words: int = 36  # ~48 tokens per neighbouring block
-    title_words: int = 20
+    ctx_tokens: int = 48  # per neighbouring block
+    title_tokens: int = 32
 
     @property
     def name(self) -> str:
         return f"deberta_{self.context}_{'dom' if self.use_dom else 'nodom'}"
 
 
-def _clip(text: str, n: int) -> str:
-    return " ".join(str(text).split()[:n])
+def _clip(texts: pd.Series, n_tokens: int, tok) -> list[str]:
+    """Cut each text after its first `n_tokens` tokens (on the original characters)."""
+    texts = [" ".join(str(t).split()[: 4 * n_tokens]) for t in texts.fillna("")]  # cheap pre-cut
+    enc = tok(
+        texts,
+        add_special_tokens=False,
+        truncation=True,
+        max_length=n_tokens,
+        return_offsets_mapping=True,
+    )
+    return [
+        t[: om[-1][1]] if om else "" for t, om in zip(texts, enc["offset_mapping"], strict=True)
+    ]
 
 
-def segments(df: pd.DataFrame, cfg: DebertaConfig) -> tuple[list[str], list[str] | None]:
+def segments(df: pd.DataFrame, cfg: DebertaConfig, tok) -> tuple[list[str], list[str] | None]:
     first = [
         (dom_tokens(r) + " " if cfg.use_dom else "") + r["text"] for r in df.to_dict("records")
     ]
     if cfg.context == "C0":
         return first, None
-    second = []
-    for r in df.to_dict("records"):
-        s = "[CTX] " + _clip(r["title"], cfg.title_words)
-        if cfg.context == "C2":
-            s += (
-                " [PREV] "
-                + _clip(r["prev_text"], cfg.ctx_words)
-                + " [NEXT] "
-                + _clip(r["next_text"], cfg.ctx_words)
-            )
-        second.append(s)
-    return first, second
+    title = _clip(df["title"], cfg.title_tokens, tok)
+    if cfg.context == "C1":
+        return first, [f"[CTX] {t}" for t in title]
+    prev = _clip(df["prev_text"], cfg.ctx_tokens, tok)
+    nxt = _clip(df["next_text"], cfg.ctx_tokens, tok)
+    return first, [
+        f"[CTX] {t} [PREV] {a} [NEXT] {b}" for t, a, b in zip(title, prev, nxt, strict=True)
+    ]
 
 
 class BlockClassifier:
@@ -80,12 +88,20 @@ class BlockClassifier:
         self.device = device
         self.tok = AutoTokenizer.from_pretrained(cfg.base)
         self.tok.add_special_tokens({"additional_special_tokens": special_tokens()})
-        self.model = AutoModelForSequenceClassification.from_pretrained(cfg.base, num_labels=2)
+        # the classifier head and the embeddings of the added special tokens are random: seed them,
+        # or a run's result depends on whatever ran earlier in the same process
+        torch.manual_seed(cfg.seed)
+        # fp32 master weights: the hub checkpoint is fp16 and transformers keeps that dtype by
+        # default, which turns the loss into NaN after the first AdamW step (bf16 autocast only
+        # covers the forward pass)
+        self.model = AutoModelForSequenceClassification.from_pretrained(
+            cfg.base, num_labels=2, dtype=torch.float32
+        )
         self.model.resize_token_embeddings(len(self.tok))
         self.model.to(device)
 
     def encode(self, df: pd.DataFrame) -> list[torch.Tensor]:
-        first, second = segments(df, self.cfg)
+        first, second = segments(df, self.cfg, self.tok)
         enc = self.tok(
             first, second, truncation="only_first" if second else True, max_length=self.cfg.max_len
         )
@@ -122,6 +138,8 @@ class BlockClassifier:
                     out = self.model(
                         input_ids=x, attention_mask=mask, labels=y[idx].to(self.device)
                     )
+                if not torch.isfinite(out.loss):
+                    raise FloatingPointError(f"{cfg.name}: non-finite loss at epoch {epoch}")
                 out.loss.backward()
                 torch.nn.utils.clip_grad_norm_(self.model.parameters(), 1.0)
                 opt.step()
@@ -137,10 +155,11 @@ class BlockClassifier:
         ids = self.encode(df)
         order = sorted(range(len(ids)), key=lambda i: len(ids[i]))
         scores = np.zeros(len(ids), dtype=np.float32)
+        torch.backends.cuda.matmul.allow_tf32 = True
         for idx, x, mask in self._batches(ids, order, batch_size):
-            with torch.autocast("cuda", dtype=torch.bfloat16, enabled=self.device == "cuda"):
-                logits = self.model(input_ids=x, attention_mask=mask).logits.float()
-            scores[idx] = torch.softmax(logits, -1)[:, 1].cpu().numpy()
+            # fp32 log-odds: bf16 probabilities saturate near 1 and tie across pages
+            logits = self.model(input_ids=x, attention_mask=mask).logits.float()
+            scores[idx] = (logits[:, 1] - logits[:, 0]).cpu().numpy()
         return scores
 
     def save(self, path: Path) -> None:
@@ -155,5 +174,7 @@ class BlockClassifier:
         obj = cls.__new__(cls)
         obj.cfg, obj.device = cfg, device
         obj.tok = AutoTokenizer.from_pretrained(path)
-        obj.model = AutoModelForSequenceClassification.from_pretrained(path).to(device)
+        obj.model = AutoModelForSequenceClassification.from_pretrained(
+            path, dtype=torch.float32
+        ).to(device)
         return obj
