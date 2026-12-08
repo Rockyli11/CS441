@@ -21,6 +21,6 @@ DATA = Path(os.environ.get("PAGEGUARD_DATA") or REPO / "data")
 RAW = DATA / "raw"
 INTERIM = DATA / "interim"
 PROCESSED = DATA / "processed"
-RELEASE = DATA / "release"
+RELEASE = REPO / "release"  # the released dataset, tracked in git
 LLM_CACHE = INTERIM / "llm_cache"
 CHECKPOINTS = Path(os.environ.get("PAGEGUARD_CKPT") or DATA.parent / "checkpoints")

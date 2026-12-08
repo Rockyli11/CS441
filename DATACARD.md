@@ -239,18 +239,42 @@ are bare task commands, which the annotator labelled 1.
 
 ## Release
 
-The release will include:
-- block and page parquet files for every split;
-- the insertion records (text, technique, position, anchor);
-- test-page URLs with their snapshot dates;
-- stage manifests with input and config hashes;
-- the prompts and the guideline.
+The dataset is released in this repository under [release/](release/) (86 MB, written by
+`pageguard data package`):
 
-**To decide before release:**
-- the licence for our annotations and generated texts;
-- whether raw HTML snapshots of the test pages are published or only their URLs (the pages are
-  copyrighted by their owners);
-- the host (HF Datasets or a GitHub release).
+| Path | Contents |
+|---|---|
+| `<split>/blocks.parquet` | one row per block: text, DOM features, label, ids of the inserted texts it contains |
+| `<split>/pages.parquet` | one row per page variant: URL, domain, category, hard-negative type, page label |
+| `<split>/insertions.parquet` | every inserted text with its technique, position, anchor and transform |
+| `texts/<split>.parquet` | the generated texts that passed QC, with generator, cell and judge label |
+| `hard_negatives/<run>.parquet` | the 2,000 mined hard negatives of each round-2 run (all / English-only) |
+| `manifest.json` | rows and sha256 of every file, masking counts |
+
+Splits: train, val, test, test_benign, hn_pool (texts also: shift). The prompts, taxonomy,
+labelling guideline, test-domain list, in-the-wild list and κ sample are in `prompts/`,
+`configs/` and `annotations/`.
+
+**Not released:** raw HTML snapshots and screenshots. The pages belong to their owners; the
+release gives each page's URL (test pages were fetched on 6–7 December 2026, Common Crawl pages
+come from the WARC files listed above).
+
+**Personal data.** Before release, e-mail addresses and phone numbers in block texts, page
+titles and mined hard negatives were replaced by `[EMAIL]` and `[PHONE]` (9,516 replacements,
+counted over all block copies). Addresses on `*.example` domains are part of our injections and
+were kept. Training and evaluation used the unmasked text. Personal profile pages were excluded
+when the test pages were chosen.
+
+**Licences.**
+- Code: MIT ([LICENSE](LICENSE)).
+- Our own material (generated texts, labels, taxonomy, prompts, guideline, annotations):
+  CC BY 4.0.
+- The dataset in `release/` as a whole, which contains text from third-party web pages:
+  CC BY-NC 4.0, for research use. Copyright in page text stays with the page owners. To have a
+  page removed, open an issue in this repository.
+
+The generated texts come from DeepSeek-V4-Pro and Claude models; use them in line with those
+providers' terms.
 
 ## Reproducing
 

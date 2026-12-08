@@ -128,6 +128,14 @@ def data_kappa(
         raise typer.BadParameter("sample | report")
 
 
+@data_app.command("package")
+def data_package() -> None:
+    """Stage 6: the released dataset (PII-masked parquet files) -> release/."""
+    from pageguard.data.package import package
+
+    package()
+
+
 @train_app.command("baselines")
 def train_baselines(
     which: Annotated[

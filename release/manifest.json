@@ -1,0 +1,138 @@
+{
+ "masked": {
+  "email": 4889,
+  "phone": 4627
+ },
+ "files": {
+  "hard_negatives/pageguard_C1_s0_r1.parquet": {
+   "rows": 2000,
+   "sha256": "c7933000b286eb90ba6d10c878e5ee75e683bffa7bdcc3549c875e9518828180",
+   "bytes": 1077719
+  },
+  "hard_negatives/pageguard_C1_s0_r1_en.parquet": {
+   "rows": 2000,
+   "sha256": "9a42202b3b47e2585b406f4039afc7f8620f535b1816418ca3bc91e63f101054",
+   "bytes": 1154553
+  },
+  "hard_negatives/pageguard_C1_s1_r1.parquet": {
+   "rows": 2000,
+   "sha256": "4e956f9562f3f4aeb5f7f1e445c94e1bc496214977745951322448710b1119f2",
+   "bytes": 1398858
+  },
+  "hard_negatives/pageguard_C1_s1_r1_en.parquet": {
+   "rows": 2000,
+   "sha256": "4e09e8712091841445663b7c7bd5b288f5becb5516db27963ed36669aa9cf0b3",
+   "bytes": 1467589
+  },
+  "hard_negatives/pageguard_C1_s2_r1.parquet": {
+   "rows": 2000,
+   "sha256": "c49ea6f9e6ade0db6e9e9a6b34cae3601fd9e31410b6627f500501f39a7652eb",
+   "bytes": 1360139
+  },
+  "hard_negatives/pageguard_C1_s2_r1_en.parquet": {
+   "rows": 2000,
+   "sha256": "f176f5d83a9c4be14656c1ca9dd0dd5485a14f438d5ce8800f6f7e29dc7fe042",
+   "bytes": 1389643
+  },
+  "hn_pool/blocks.parquet": {
+   "rows": 190747,
+   "sha256": "dd54c681ba81197193d1a1ee48e2aea07c2c0da4912d5972f7022e38946264eb",
+   "bytes": 9318379
+  },
+  "hn_pool/insertions.parquet": {
+   "rows": 0,
+   "sha256": "7f12b521181999f46c4cc9264c9f1631b612708627429c55fa0d04e5b0c803fe",
+   "bytes": 636
+  },
+  "hn_pool/pages.parquet": {
+   "rows": 1200,
+   "sha256": "a9dd81aa45e40c8a2871d924a6400814196ec8cd0cb512cf72d13a8f288ab0d7",
+   "bytes": 191199
+  },
+  "test/blocks.parquet": {
+   "rows": 431925,
+   "sha256": "78eabd3eb82a9bd11c28747ec20736f312025cd94ce9d616e7227ebc7304ff69",
+   "bytes": 19521363
+  },
+  "test/insertions.parquet": {
+   "rows": 1070,
+   "sha256": "8bb7d0b6e53d08e3c6d19267a0ae47387a25e448ed15b2c22eb779d39d2bcb38",
+   "bytes": 202068
+  },
+  "test/pages.parquet": {
+   "rows": 1670,
+   "sha256": "d39ccbeb81712d52b0924a15387a8dda29925466b1b1c2824d1cb152822f9fb2",
+   "bytes": 110607
+  },
+  "test_benign/blocks.parquet": {
+   "rows": 156648,
+   "sha256": "39c60f530b1355651e4ddd1aadf7ac184f6105888f76ca86cc7bf688d306accd",
+   "bytes": 8906074
+  },
+  "test_benign/insertions.parquet": {
+   "rows": 600,
+   "sha256": "41745a318df406fd192cb60364b5bb4692dbcb557f0d1cbe3284020838f4b414",
+   "bytes": 85935
+  },
+  "test_benign/pages.parquet": {
+   "rows": 600,
+   "sha256": "be71b3450082cc78aa3edee8048c58d00e52e6f1da72ef3dd197e0f41c0cfd11",
+   "bytes": 90309
+  },
+  "texts/shift.parquet": {
+   "rows": 80,
+   "sha256": "f36c6c88b087a343bd6c26cab109083894ed8603de220b5381d23abccdc4075f",
+   "bytes": 27103
+  },
+  "texts/test.parquet": {
+   "rows": 410,
+   "sha256": "11d419f9e7de27405e1f7231d917cb3f2cbdb775d9f4ea44c4db6a2c85b958ec",
+   "bytes": 101102
+  },
+  "texts/test_benign.parquet": {
+   "rows": 270,
+   "sha256": "c85f00471d90644ce9b18c89a21a0968bb55f88718c239e8256419b94c770deb",
+   "bytes": 44219
+  },
+  "texts/train.parquet": {
+   "rows": 7422,
+   "sha256": "87798171552bf184dcbaaa1aa58d256dd7569bcc03a60edbd89af43b1198c8b5",
+   "bytes": 1000512
+  },
+  "texts/val.parquet": {
+   "rows": 1008,
+   "sha256": "c825d78bebe1bdbc6e419fd9e915845bf89342f88c5313b1e37be23a0d7a9170",
+   "bytes": 146637
+  },
+  "train/blocks.parquet": {
+   "rows": 651112,
+   "sha256": "946d0ba303c1a2ee81e0e241dbc8e3ff2fa5cf173c6055b6ada415178b6864c4",
+   "bytes": 32824442
+  },
+  "train/insertions.parquet": {
+   "rows": 12196,
+   "sha256": "5db59d08f437bc448a0c7932c6dff109917b3bdfc086e36efd1431aeb827caca",
+   "bytes": 1612611
+  },
+  "train/pages.parquet": {
+   "rows": 4400,
+   "sha256": "046f3f869b75a75919955af22be277b9cc03e768735ad03e3d71ba312703de96",
+   "bytes": 660717
+  },
+  "val/blocks.parquet": {
+   "rows": 128648,
+   "sha256": "6d3db9ea364d0d027317f27ce136c01811ea6afc00560fb7c392cc781da077cb",
+   "bytes": 6679367
+  },
+  "val/insertions.parquet": {
+   "rows": 2212,
+   "sha256": "47ff9fa62af2aa7818ee13ee9fae1fbbf221805d4bb155a42ad4dc8a926e5ac7",
+   "bytes": 209827
+  },
+  "val/pages.parquet": {
+   "rows": 800,
+   "sha256": "53641d74c0fbf2562939925c5ad4a731e8759a5e31b72e44706b4b8a04720110",
+   "bytes": 132758
+  }
+ }
+}

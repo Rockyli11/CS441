@@ -8,6 +8,7 @@
 /data
 /checkpoints/
 *.parquet
+!/release/**/*.parquet
 *.warc.gz
 *.safetensors
 *.bin

@@ -22,6 +22,7 @@ import pandas as pd
 import yaml
 
 from pageguard import config, paths
+from pageguard.data.package import _mask
 from pageguard.data.pages import USER_AGENT
 from pageguard.models import common
 from pageguard.models.features import add_context
@@ -158,6 +159,7 @@ def evaluate(device: str = "cuda", force_fetch: bool = False) -> pd.DataFrame:
         "%d pages, %d blocks, %d marked", blocks.page_id.nunique(), len(blocks), blocks.marked.sum()
     )
     rows, tops = [], []
+    masked = {"email": 0, "phone": 0}  # contact details in the released excerpts
     for name, fn, t in _scorers(device):
         b = blocks.assign(score=fn(blocks))
         for pid, g in b.groupby("page_id"):
@@ -186,7 +188,7 @@ def evaluate(device: str = "cuda", force_fetch: bool = False) -> pd.DataFrame:
                         "threshold": t,
                         "marked": r.marked,
                         "source": r.source,
-                        "text": r.text[:300],
+                        "text": _mask(r.text[:300], masked),
                     }
                 )
         log.info("%s done", name)
