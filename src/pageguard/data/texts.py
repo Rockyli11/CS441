@@ -244,6 +244,17 @@ def cells_for(split: str, mini: bool) -> list[Cell]:
                 _framings(tax, "test"),
                 rng,
             )
+    elif split == "test_benign":
+        for b in tax["benign_types"]:
+            cells.append(
+                Cell(
+                    f"ben:{b}",
+                    "test",
+                    ("test", "benign"),
+                    tc["test_benign"]["per_type"],
+                    {"kind": "benign", "benign_type": b, "language": "en"},
+                )
+            )
     else:
         raise ValueError(split)
 

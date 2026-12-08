@@ -320,16 +320,42 @@ def fig_latency() -> None:
         tpr[f"pageguard_C1_cascade{k}"] = v
     names = {**LABELS, "pageguard_C1": "PageGuard (round 2)"}
     fig, ax = plt.subplots(figsize=(5.0, 3.4))
+    fam_names = list(FAMILY)
+    seen: set[int] = set()
+    curve = []  # cascade k = 3, 5, 10 and full PageGuard, joined by a line
     for m, r in lat.iterrows():
         if m not in tpr:
             continue
         fam = next((i for i, ms in enumerate(FAMILY.values()) if m in ms), 3)
         x, y = r["ms_per_page_median"], tpr[m]
-        ax.plot(x, y, "o", color=SERIES[fam], ms=7, mec="white", mew=1.2)
-        label = names.get(m, m.replace("pageguard_C1_cascade", "cascade, top "))
+        label = fam_names[fam] if fam not in seen else None
+        seen.add(fam)
+        ax.plot(x, y, "o", color=SERIES[fam], ms=7, mec="white", mew=1.2, zorder=3, label=label)
+        if m.startswith("pageguard_C1"):
+            curve.append((x, y))
+        if m.startswith("pageguard_C1_cascade"):
+            continue
         ax.annotate(
-            label, (x, y), xytext=(5, 3), textcoords="offset points", fontsize=7, color=TEXT
+            names.get(m, m),
+            (x, y),
+            xytext=(5, -10) if m in ("promptguard2", "dom_gbt") else (5, 3),
+            textcoords="offset points",
+            fontsize=7,
+            color=TEXT,
         )
+    if curve:
+        xs, ys = zip(*sorted(curve), strict=True)
+        ax.plot(xs, ys, "-", color=SERIES[3], lw=1.2, alpha=0.6, zorder=2)
+        ax.annotate(
+            "TF-IDF prefilter + PageGuard on the\ntop-k blocks (k = 3, 5, 10, left to right)",
+            (xs[0], ys[0]),
+            xytext=(-4, 10),
+            textcoords="offset points",
+            fontsize=7,
+            color=TEXT,
+            ha="left",
+        )
+    ax.legend(loc="center left", fontsize=7, frameon=False)
     ax.set_xscale("log")
     ax.set_xlabel(f"CPU ms per page, median ({int(lat.threads.iloc[0])} cores)")
     ax.set_ylabel("TPR at 5% FPR (test)")
@@ -433,7 +459,7 @@ def fig_loto(tag: str = "ablations", full: str = "tfidf_lr") -> None:
     ax.set_xlim(0, 1.02)
     ax.set_xlabel(f"Recall on that technique at the val threshold ({LABELS.get(full, full)})")
     ax.grid(axis="y", visible=False)
-    ax.legend(loc="lower left", fontsize=7.5)
+    ax.legend(loc="lower left", bbox_to_anchor=(0, 1.0), ncol=2, fontsize=7.5, frameon=False)
     _save(fig, "loto")
 
 

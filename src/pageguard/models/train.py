@@ -129,6 +129,11 @@ def run_tfidf(
             best = (score, c, model)
     model = best[2]
     log.info("%s selected C=%s", name, best[1])
+    sel = common.checkpoint_dir(name)
+    sel.mkdir(parents=True, exist_ok=True)
+    (sel / "selection.json").write_text(
+        json.dumps({"C": best[1], "use_dom": use_dom, "level": level, "val": list(best[0])})
+    )
     _predict_all(name, model.predict, ("val", "test"), mini, context=False)
     return name
 
@@ -292,6 +297,40 @@ def predict_saved(names: list[str], splits: tuple[str, ...], mini: bool = False)
             raise FileNotFoundError(f"no checkpoint {ckpt}")
         clf = BlockClassifier.load(ckpt)
         _predict_all(name, clf.predict, splits, mini, context=True)
+
+
+def predict_baseline(name: str, splits: tuple[str, ...], mini: bool = False) -> None:
+    """Score extra splits (e.g. test_benign) with a baseline that has no stored model.
+
+    rules and the zero-shot models need none. dom_gbt and TF-IDF are refit exactly as trained
+    (same data, seed and selected C); the refit must reproduce the stored val scores, so the val
+    thresholds in the result tables still apply.
+    """
+    if name == "rules":
+        fn = lambda b: rules.score(b["text"])  # noqa: E731
+    elif name in ("protectai", "promptguard2"):
+        from pageguard.models.zeroshot import ZeroShot
+
+        fn = ZeroShot(name).predict
+    elif name in ("dom_gbt", "tfidf_lr", "tfidf_lr_text"):
+        cfg = config.load("data")["build"]
+        train, _ = common.load("train", mini)
+        frame = common.training_frame(train, cfg["natural_negative_ratio"], 0)
+        val, _ = common.load("val", mini)
+        if name == "dom_gbt":
+            gbt = dom_gbt.fit(frame, val, 0)
+            fn = lambda b: dom_gbt.predict(gbt, b)  # noqa: E731
+        else:
+            c = json.loads((common.checkpoint_dir(name) / "selection.json").read_text())["C"]
+            fn = TfidfLR(use_dom=name == "tfidf_lr", c=c).fit(frame).predict
+        stored = common.load_scores(name, "val", val, mini)
+        diff = float(abs(fn(val) - stored).max())
+        log.info("%s refit: max |val score - stored| = %.2e", name, diff)
+        if diff > 1e-4:
+            raise RuntimeError(f"{name} refit does not reproduce its stored val scores ({diff})")
+    else:
+        raise ValueError(name)
+    _predict_all(name, fn, splits, mini, context=False)
 
 
 def latency_frame(n_pages: int = 50, mini: bool = False) -> tuple[pd.DataFrame, pd.DataFrame]:

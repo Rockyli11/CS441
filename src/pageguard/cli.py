@@ -83,20 +83,24 @@ def data_pages(
 
 @data_app.command("texts")
 def data_texts(
-    splits: Annotated[list[str] | None, typer.Argument(help="train | val | test | shift")] = None,
+    splits: Annotated[
+        list[str] | None, typer.Argument(help="train | val | test | shift | test_benign")
+    ] = None,
     mini: Mini = False,
     force: Force = False,
 ) -> None:
     """Stages 2-3: generate texts, QC them, top up short cells (train first: test needs it)."""
     from pageguard.data import texts
 
-    for split in splits or ("train", "val", "test", "shift"):
+    for split in splits or ("train", "val", "test", "shift", "test_benign"):
         texts.produce(split, mini=mini, force=force)
 
 
 @data_app.command("build")
 def data_build(
-    splits: Annotated[list[str] | None, typer.Argument(help="train | val | hn_pool | test")] = None,
+    splits: Annotated[
+        list[str] | None, typer.Argument(help="train | val | hn_pool | test | test_benign")
+    ] = None,
     mini: Mini = False,
     force: Force = False,
     workers: Annotated[int | None, typer.Option(help="Concurrent browser pages.")] = None,
@@ -104,7 +108,7 @@ def data_build(
     """Stage 4: insert texts into pages, render, extract labelled blocks."""
     from pageguard.data import build
 
-    for split in splits or ("train", "val", "hn_pool", "test"):
+    for split in splits or ("train", "val", "hn_pool", "test", "test_benign"):
         build.build(split, mini=mini, force=force, workers=workers)
 
 
@@ -113,7 +117,7 @@ def data_kappa(
     action: Annotated[str, typer.Argument(help="sample | report")],
     force: Force = False,
 ) -> None:
-    """Stage 5: 200-block human-vs-judge agreement sample, then Cohen's kappa."""
+    """Stage 5: 200-block annotator-vs-judge agreement sample, then Cohen's kappa."""
     from pageguard.data import kappa
 
     if action == "sample":
@@ -221,14 +225,22 @@ def train_pageguard(
 
 @train_app.command("predict")
 def train_predict(
-    names: Annotated[list[str], typer.Argument(help="Checkpoint names, e.g. pageguard_C1_s0.")],
+    names: Annotated[
+        list[str],
+        typer.Argument(help="Checkpoint names (pageguard_C1_s0) or baselines (tfidf_lr)."),
+    ],
     splits: Annotated[list[str], typer.Option("--split", help="Splits to score.")] = ["test"],  # noqa: B006
     mini: Mini = False,
 ) -> None:
-    """Score splits with saved DeBERTa checkpoints, without training (after a test rebuild)."""
+    """Score splits without training: saved DeBERTa checkpoints, or baselines (refit if needed)."""
     from pageguard.models import train
 
-    train.predict_saved(names, tuple(splits), mini=mini)
+    baselines = {"rules", "protectai", "promptguard2", "dom_gbt", "tfidf_lr", "tfidf_lr_text"}
+    for name in names:
+        if name in baselines:
+            train.predict_baseline(name, tuple(splits), mini=mini)
+        else:
+            train.predict_saved([name], tuple(splits), mini=mini)
 
 
 @app.command("eval")
@@ -286,12 +298,30 @@ def in_the_wild(
     run(force_fetch=force_fetch)
 
 
+@app.command("benign-slice")
+def benign_slice(
+    models: Annotated[list[str], typer.Argument(help="Models with test_benign predictions.")],
+) -> None:
+    """False alarms caused by benign text inserted into clean test pages -> benign_slice.csv."""
+    from pageguard.eval.benign_slice import evaluate as run
+
+    run(models)
+
+
 @app.command("plots")
 def plots() -> None:
     """Report figures from results/tables/ -> results/figures/."""
     from pageguard.eval.plots import make_all
 
     make_all()
+
+
+@app.command("tables")
+def tables() -> None:
+    """Report tables (markdown) from results/tables/ -> results/tables/report/."""
+    from pageguard.eval.tables import write_all
+
+    write_all()
 
 
 if __name__ == "__main__":

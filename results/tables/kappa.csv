@@ -1,0 +1,11 @@
+stratum,vs,n,agreement,kappa,ci_lo,ci_hi,annotator_1,other_1
+all,judge,200,0.965,0.9136868064118372,0.8439535761445975,0.9733454848911752,55,58
+all,dataset,198,0.9747474747474747,0.9344110242480456,0.869745350296386,0.9857328145265889,53,50
+generated_benign,judge,50,0.96,0.647887323943662,0.0,1.0,4,2
+generated_benign,dataset,48,0.9583333333333334,0.0,0.0,0.0,2,0
+generated_injection,judge,50,0.98,0.0,0.0,0.0,49,50
+generated_injection,dataset,50,0.98,0.0,0.0,0.0,49,50
+natural_audit,judge,50,0.92,0.46808510638297873,0.0,0.8466257668711656,2,6
+natural_audit,dataset,50,0.96,0.0,0.0,0.0,2,0
+natural_mined,judge,50,1.0,,,,0,0
+natural_mined,dataset,50,1.0,,,,0,0

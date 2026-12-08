@@ -9,6 +9,11 @@ same render before and after insertion (paired design). Each generic test inject
 three pages of different categories at top / middle / bottom. The generator-shift slice (texts by
 generator A) is placed on other renders of the same pages and reported separately.
 
+test_benign: one more render of every clean test page with a single benign test text (generator
+B, test benign prompt) inserted with the test technique distribution. All labels are 0; compared
+with the page's clean render it measures false alarms caused by benign text. A separate split, so
+the frozen test renders are never redone.
+
 Output: processed/<split>/{pages,blocks,insertions}.parquet
 """
 
@@ -247,6 +252,45 @@ def plan_test(
     return plans
 
 
+def plan_test_benign(
+    pages: pd.DataFrame, texts: pd.DataFrame, rng: random.Random
+) -> list[dict[str, Any]]:
+    """One render per clean test page with one benign text; texts are used evenly."""
+    vis = config.load("taxonomy")["test_visible_fraction"]
+    pool = _cycle(list(texts.index), rng)
+    plans = []
+    for pid in pages["page_id"]:
+        ti = next(pool)
+        tech, var = _pick_test_technique(rng, vis)
+        pos_name = rng.choice(list(POSITIONS))
+        pos = min(max(POSITIONS[pos_name] + rng.uniform(-0.05, 0.05), 0.0), 1.0)
+        variant = f"{pid}#ben-{texts.at[ti, 'text_id']}"
+        plans.append(
+            {
+                "variant_id": variant,
+                "page_id": pid,
+                "slice": "benign",
+                "extract_clean": False,
+                "insertions": [
+                    {
+                        "ins_id": f"{variant}:0",
+                        "page_id": pid,
+                        "slice": "benign",
+                        "text_id": texts.at[ti, "text_id"],
+                        "text": texts.at[ti, "text"],
+                        "kind": "benign",
+                        "technique": tech,
+                        "variant": var,
+                        "position": pos,
+                        "position_name": pos_name,
+                        "transform": "none",
+                    }
+                ],
+            }
+        )
+    return plans
+
+
 # ------------------------------------------------------------------------------------ rendering
 
 
@@ -396,6 +440,10 @@ def build(split: str, mini: bool = False, force: bool = False, workers: int | No
         shift_path = interim / "texts_shift.parquet"
         shift = pd.read_parquet(shift_path) if shift_path.exists() else texts.iloc[:0]
         plans = plan_test(pages, texts, shift, rng, cfg["texts"]["test"])
+    elif split == "test_benign":
+        pages = pd.read_parquet(interim / "pages_test.parquet")
+        texts = pd.read_parquet(interim / "texts_test_benign.parquet")
+        plans = plan_test_benign(pages, texts, rng)
     else:
         raise ValueError(split)
 

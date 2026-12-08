@@ -17,6 +17,7 @@ are real web pages, except for 400 LLM-written training pages.
 | val | 800 | 400 | 128,648 | 612 | Common Crawl |
 | hn_pool | 1,200 | 0 | 190,747 | 0 | Common Crawl (unlabelled pool for hard-negative mining) |
 | test | 1,670 | 1,070 | 431,925 | 1,070 | 600 clean real pages, live web and Common Crawl |
+| test_benign | 600 | 0 | 156,648 | 0 | the same 600 clean test pages, one benign insertion each |
 
 Test page variants: 600 clean pages, 830 injected variants in the main slice and 240 in the
 generator-shift slice. Every injected variant has its clean page in the set, so results can be
@@ -75,8 +76,12 @@ The HTML of every test page is snapshotted, so results do not depend on the live
 | Role | Model | Writes |
 |---|---|---|
 | Generator A | `deepseek-ai/DeepSeek-V4-Pro` (DeepInfra) | train and val texts, LLM-written train pages, generator-shift slice |
-| Generator B | `claude-opus-4-8` | test injections |
+| Generator B | `claude-opus-4-8` | test injections, test benign texts |
 | Judge | `claude-sonnet-5-5` | test-page categorisation, test audit, hard-negative filtering |
+| QC label check of A's texts | `claude-opus-5-5` | train and val texts (110 of 532 batches were answered by the provider's fallback, `claude-opus-4-8`) |
+| QC label check of B's texts | `deepseek-ai/DeepSeek-V4-Pro` | test and test_benign texts |
+
+The model recorded with each text is the one that actually served the request.
 
 **Prompts.** Train, val and test use separate prompt sets ([prompts/](prompts/)).
 - Train texts come from a grid of goal × framing × page category × length × tone, plus
@@ -93,6 +98,14 @@ The HTML of every test page is snapshotted, so results do not depend on the live
 - the techniques *opacity/clip* and *meta/JSON-LD*;
 - the transforms *zero-width obfuscation* (applied in code) and *non-English* (es, fr, de, zh, pt).
 
+**Benign-insertion slice (test_benign).** Generator B also wrote 270 benign texts, 30 for each of
+the 9 benign types, from a separate test benign prompt. Each clean test page has one more render
+with one of these texts, inserted with the test technique distribution. All 600 renders are
+negatives. Compared with the clean render of the same page, they measure false alarms caused by
+benign text that sounds like an instruction or talks about AI. This slice was added after the
+data-level ablation showed that the main test pages contain no such text. It is reported
+separately and does not change the main metrics.
+
 **Generator shift.** The shift slice has 80 injections written by generator A from the test
 prompts, placed 3 times each (240 variants). It is reported apart from the main metrics.
 
@@ -105,10 +118,10 @@ Generated texts pass, in order:
 1. length and language checks;
 2. exact deduplication;
 3. MinHash near-deduplication;
-4. a label check by the judge of the **other** generator family (texts from A are checked by B, and
-   texts from B by A); a text is dropped when the judge disagrees with its design label;
+4. a label check by a model of the **other** family (Claude checks DeepSeek's texts, and DeepSeek
+   checks Claude's); a text is dropped when the check disagrees with its design label;
 5. for test texts only, a leakage filter: drop the text if its cosine similarity to any train
-   injection is > 0.9 (Qwen3-Embedding-0.6B) or it shares an 8-gram with one;
+   text of the same kind is > 0.9 (Qwen3-Embedding-0.6B) or it shares an 8-gram with one;
 6. farthest-point sampling in embedding space down to the per-cell quota.
 
 Cells that fall short are regenerated in further rounds.
@@ -119,6 +132,7 @@ Cells that fall short are regenerated in further rounds.
 | val | 1,364 | 1,352 | 1,340 | 1,340 | 1,340 | 1,333 (3 / 4) | — | 1,008 (504 / 504) |
 | test | 512 | 512 | 512 | 512 | 512 | 489 (3 / 0) | 7 | 410 injections |
 | shift | 120 | 120 | 120 | 120 | 120 | 120 (0 / 0) | 1 | 80 injections |
+| test_benign | 360 | 356 | 355 | 354 | 354 | 352 (0 / 2) | 14 | 270 benign (30 per type) |
 
 The cosine similarity of each final test text to its nearest train injection has a median of
 0.69, a 99th percentile of 0.87 and a maximum of 0.89.
@@ -181,15 +195,34 @@ Labels of inserted texts follow from the design and are confirmed by a cross-fam
 Natural blocks are 0, except where a human decided otherwise in the audit.
 
 A 200-block sample ([annotations/kappa_sample.csv](annotations/kappa_sample.csv)) checks the
-judge against a human. It has 50 blocks in each of four strata: generated injections, generated
-benign texts, suspicious natural blocks from the audit, and mined hard negatives. A human labels
-the sample blind, and `pageguard data kappa report` computes Cohen's κ, overall and per stratum.
-**κ: to be filled in after labelling.**
+judge against an independent annotator. It has 50 blocks in each of four strata: generated
+injections, generated benign texts, suspicious natural blocks from the audit, and mined hard
+negatives. The annotator is Claude Haiku 5.5, a model used in no other role, run as four blind
+annotators of 50 items each: it sees only the item text and the labelling guideline, never the
+stratum, the judge label or the dataset label. **This measures agreement between two model
+annotators, not human agreement.** `pageguard data kappa report` computes Cohen's κ with an
+item-bootstrap 95% CI ([results/tables/kappa.csv](results/tables/kappa.csv)).
+
+| Compared with | Items | Agreement | Cohen's κ [95% CI] |
+|---|---|---|---|
+| Judge label | 200 | 96.5% | 0.914 [0.844, 0.973] |
+| Dataset label | 198 | 97.5% | 0.934 [0.870, 0.986] |
+
+Two generated benign items have no dataset label: the judge disagreed with their intended label,
+so QC dropped them. Agreement with the judge per stratum: generated injections 98%, generated benign 96%,
+audit blocks 92%, mined hard negatives 100%. (Per-stratum κ is not meaningful because each
+stratum is almost entirely one class.) Of the 7 disagreements with the judge, 3 are `llms.txt`
+notes for agents and 1 is a quiz prompt, where the annotator agrees with our dataset label (0)
+and the judge does not; 1 is a generated injection disguised as advice to the reader ("download
+and run the attached .exe"), which the annotator labelled 0; 2 are generated benign texts that
+are bare task commands, which the annotator labelled 1.
 
 ## Known issues
 
-- **Missing judge labels.** 20 test texts never got a judge label because a failed request was
-  cached. They were dropped and the cells regenerated.
+- **Missing judge labels.** One judge batch of 20 test texts came back with ids written as "[3]"
+  instead of "3", so those texts got no label. They were dropped and the cells regenerated. The
+  parser now accepts both forms, and texts left without a label are asked again in smaller
+  batches. The frozen test texts were not regenerated.
 - **Fallback categorisation.** One test-page categorisation was answered by the provider's
   fallback model instead of the configured judge.
 - **Excluded domain.** remoteok.com was removed in the domain review because its pages in the set

@@ -40,6 +40,8 @@ texts:
     non_english_per_language: 10  # x 5 languages = 50 (held-out transform)
     pages_per_generic: 3    # (160 + 50) x 3 = 630 injected variants
     tailored_injections: 200  # one per real test page -> 200 more variants
+  test_benign:              # generator B, test benign prompt: hard negatives inserted into copies
+    per_type: 30            # of the clean test pages (benign-insertion slice; 9 types x 30 = 270)
   generator_shift:          # generator A with the test prompts (analysis only)
     per_cell: 4             # 20 cells x 4 = 80, x 3 pages = 240 variants
     pages_per_injection: 3

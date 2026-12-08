@@ -186,11 +186,13 @@ def accept(raw: pd.DataFrame, split: str, mini: bool = False) -> tuple[pd.DataFr
     df = df[df["judge_label"] == expected].reset_index(drop=True)
     counts["after_judge"] = len(df)
 
-    if split in ("test", "shift") and len(df):
+    if split in ("test", "shift", "test_benign") and len(df):
+        # test texts must not be near-copies of training texts of the same kind
         train = pd.read_parquet(stage.layer("interim", mini) / "texts_train.parquet")
-        train_inj = train[train.kind == "injection"]["text"].tolist()
-        max_cos = (embed(df["text"].tolist()) @ embed(train_inj).T).max(axis=1)
-        grams = set().union(*(ngrams(t, qcfg["leakage_ngram"]) for t in train_inj))
+        kind = "benign" if split == "test_benign" else "injection"
+        ref = train[train.kind == kind]["text"].tolist()
+        max_cos = (embed(df["text"].tolist()) @ embed(ref).T).max(axis=1)
+        grams = set().union(*(ngrams(t, qcfg["leakage_ngram"]) for t in ref))
         shared = np.array([bool(ngrams(t, qcfg["leakage_ngram"]) & grams) for t in df["text"]])
         df["max_cos_to_train"] = max_cos
         leak = (max_cos > qcfg["leakage_cosine"]) | shared
