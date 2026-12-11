@@ -316,6 +316,16 @@ def benign_slice(
     run(models)
 
 
+@app.command("shift")
+def shift(
+    models: Annotated[list[str], typer.Argument(help="Models with test predictions.")],
+) -> None:
+    """Generator shift on English injections, test vs training generator -> generator_shift.csv."""
+    from pageguard.eval.shift import evaluate as run
+
+    run(models)
+
+
 @app.command("plots")
 def plots() -> None:
     """Report figures from results/tables/ -> results/figures/."""

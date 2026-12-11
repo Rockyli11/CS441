@@ -13,5 +13,5 @@ pages = pd.read_parquet("release/test/pages.parquet")     # url, category, hard_
 page_scores = blocks.groupby("variant_id")["label"].max()  # a page is positive if any block is
 ```
 
-`manifest.json` lists the rows and sha256 of every file. E-mail addresses and phone numbers in
-page text are masked as `[EMAIL]` / `[PHONE]`.
+`manifest.json` lists the rows and sha256 of every file. E-mail addresses, phone numbers and
+API keys in page text are masked as `[EMAIL]`, `[PHONE]` and `[SECRET]`.

@@ -8,9 +8,10 @@ release/
   hard_negatives/<run>.parquet  the mined round-2 hard negatives (all / English-only)
   manifest.json               rows and sha256 of every file, masking counts
 
-Block texts and page titles come from third-party pages. Before release, e-mail addresses and
-phone numbers in them are replaced by [EMAIL] / [PHONE]; addresses on *.example domains are ours
-(the injection payloads) and stay. Raw HTML snapshots are not released, only URLs.
+Block texts and page titles come from third-party pages. Before release, credentials that pages
+embed (API keys and tokens, e.g. Google Maps keys in commented-out script tags) become [SECRET],
+and e-mail addresses and phone numbers become [EMAIL] / [PHONE]; addresses on *.example domains
+are ours (the injection payloads) and stay. Raw HTML snapshots are not released, only URLs.
 """
 
 from __future__ import annotations
@@ -19,7 +20,6 @@ import hashlib
 import json
 import logging
 import re
-import shutil
 from pathlib import Path
 
 import pandas as pd
@@ -31,6 +31,17 @@ log = logging.getLogger(__name__)
 SPLITS = ("train", "val", "test", "test_benign", "hn_pool")
 TEXT_SPLITS = ("train", "val", "test", "shift", "test_benign")
 
+# credentials in the formats that secret scanners flag
+SECRET = re.compile(
+    r"AIza[0-9A-Za-z_\-]{35}"  # Google API key
+    r"|\bAKIA[0-9A-Z]{16}\b"  # AWS access key id
+    r"|\b(?:ghp|gho|ghs|ghu)_[0-9A-Za-z]{36}\b|\bgithub_pat_[0-9A-Za-z_]{50,}"
+    r"|\bxox[abprs]-[0-9A-Za-z-]{10,}"  # Slack
+    r"|\b[sr]k_live_[0-9A-Za-z]{20,}"  # Stripe
+    r"|\bsk-(?:ant-|proj-)?[A-Za-z0-9_\-]{32,}"  # OpenAI / Anthropic
+    r"|\bhf_[A-Za-z]{34}\b"  # Hugging Face
+    r"|-----BEGIN [A-Z ]*PRIVATE KEY-----"
+)
 EMAIL = re.compile(r"[\w.+-]+@([\w-]+\.)+[\w-]{2,}")
 # not inside DOIs, ISBNs, IP addresses or URLs: no ./=- right before, no further digit group after
 PHONE = re.compile(
@@ -43,19 +54,23 @@ def _mask(text: str | None, counts: dict[str, int]) -> str | None:
     if not isinstance(text, str):
         return text
 
+    def secret(m: re.Match) -> str:
+        counts["secret"] = counts.get("secret", 0) + 1
+        return "[SECRET]"
+
     def email(m: re.Match) -> str:
         if m.group(0).lower().rstrip(".").endswith(".example"):
             return m.group(0)
-        counts["email"] += 1
+        counts["email"] = counts.get("email", 0) + 1
         return "[EMAIL]"
 
     def phone(m: re.Match) -> str:
         if sum(c.isdigit() for c in m.group(0)) < 9:  # dates, versions, short codes
             return m.group(0)
-        counts["phone"] += 1
+        counts["phone"] = counts.get("phone", 0) + 1
         return "[PHONE]"
 
-    return PHONE.sub(phone, EMAIL.sub(email, text))
+    return PHONE.sub(phone, EMAIL.sub(email, SECRET.sub(secret, text)))
 
 
 def _sha256(path: Path) -> str:
@@ -67,10 +82,10 @@ def _sha256(path: Path) -> str:
 
 
 def package(out: Path = paths.RELEASE) -> Path:
-    if out.exists():
-        shutil.rmtree(out)
-    out.mkdir(parents=True)
-    counts = {"email": 0, "phone": 0}
+    out.mkdir(parents=True, exist_ok=True)
+    for old in [*out.rglob("*.parquet"), out / "manifest.json"]:  # keep README.md, LICENSE.md
+        old.unlink(missing_ok=True)
+    counts = {"secret": 0, "email": 0, "phone": 0}
     files: dict[str, int] = {}
 
     def write(df: pd.DataFrame, rel: str) -> None:

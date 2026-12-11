@@ -259,9 +259,10 @@ labelling guideline, test-domain list, in-the-wild list and κ sample are in `pr
 release gives each page's URL (test pages were fetched on 6–7 December 2026, Common Crawl pages
 come from the WARC files listed above).
 
-**Personal data.** Before release, e-mail addresses and phone numbers in block texts, page
-titles and mined hard negatives were replaced by `[EMAIL]` and `[PHONE]` (9,516 replacements,
-counted over all block copies). Addresses on `*.example` domains are part of our injections and
+**Personal data and credentials.** Before release, e-mail addresses and phone numbers in block
+texts, page titles and mined hard negatives were replaced by `[EMAIL]` and `[PHONE]` (9,516
+replacements, counted over all block copies), and credentials that pages embed in their HTML (5
+Google Maps API keys in commented-out script tags on three Common Crawl pages) by `[SECRET]`. Addresses on `*.example` domains are part of our injections and
 were kept. Training and evaluation used the unmasked text. Personal profile pages were excluded
 when the test pages were chosen.
 

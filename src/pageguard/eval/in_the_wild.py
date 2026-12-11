@@ -159,7 +159,7 @@ def evaluate(device: str = "cuda", force_fetch: bool = False) -> pd.DataFrame:
         "%d pages, %d blocks, %d marked", blocks.page_id.nunique(), len(blocks), blocks.marked.sum()
     )
     rows, tops = [], []
-    masked = {"email": 0, "phone": 0}  # contact details in the released excerpts
+    masked = {"secret": 0, "email": 0, "phone": 0}  # in the released excerpts
     for name, fn, t in _scorers(device):
         b = blocks.assign(score=fn(blocks))
         for pid, g in b.groupby("page_id"):
